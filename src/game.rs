@@ -4,7 +4,9 @@
 //! claiming positions that are “available” (all lesser positions in the poset must already
 //! be claimed). The goal depends on the player role:
 //! - **Maker** tries to claim all positions in some winning set.
-//! - **Breaker** tries to prevent that.
+//! - **Breaker** tries to prevent that their opponent claims any winning set.
+//! - **Avoider** tries to not claim all the positions in any winning set.
+//! - **Enforcer** tries to force their opponent to claim some winning set.
 //!
 //! This module provides the [`Game`] struct, composed of the [`GameRules`] that holds the
 //! poset and winning configurations and the [`GameState`] that tracks the mutable game
@@ -14,71 +16,76 @@ use std::{
     sync::Arc,
 };
 
-use crate::poset::Poset;
+use crate::{
+    board::{GameBoard, Position},
+    convention::GameConvention,
+    pattern::PatternEvaluator,
+};
 use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CollectionParseError {
+    #[error("Failed to create a new {collection_name} because it cannot be empty")]
+    EmptyCollection { collection_name: String },
+}
 
 /// A data structure for a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
 #[derive(Debug, Clone)]
-pub struct Game {
-    rules: Arc<GameRules>,
-    state: GameState,
+pub struct Game<P, C>
+where
+    P: PatternEvaluator,
+    C: GameConvention,
+{
+    rules: Arc<GameRules<P, C>>,
+    state: GameState<P::State>,
 }
 
-impl Game {
+impl<P, C> Game<P, C>
+where
+    P: PatternEvaluator,
+    C: GameConvention,
+{
     /// Creates a new `Game` from a [`Poset`], a collection of winning sets, and two players.
     pub fn new(
-        poset: Poset<Position>,
-        winning_sets: Vec<WinningSet>,
+        poset: GameBoard,
+        pattern_evaluator: P,
+        game_convention: C,
         first_player: PlayerRole,
         second_player: PlayerRole,
     ) -> Result<Self, GameError> {
         let rules = Arc::new(GameRules::new(
             poset,
-            winning_sets,
+            pattern_evaluator,
+            game_convention,
             first_player,
             second_player,
         )?);
-        let state = GameState::new(&rules);
+
+        let state = rules.create_state();
 
         Ok(Self { rules, state })
     }
 
     /// Creates a new `Game` with given `GameRules`
-    pub fn new_with_rules(rules: GameRules) -> Self {
+    pub fn new_with_rules(rules: GameRules<P, C>) -> Self {
         let rules = Arc::new(rules);
-        let state = GameState::new(&rules);
+        let state = rules.create_state();
 
         Self { rules, state }
     }
 
     /// Resets the game with the same `GameRules` and a clean `GameState`.
     pub fn reset(&mut self) {
-        self.state = GameState::new(&self.rules);
+        self.state = self.rules.create_state();
     }
 
-    /// Returns the poset of the `Game`.
-    pub fn poset(&self) -> &Poset<Position> {
-        &self.rules.poset()
+    /// Returns the `GameBoard` of the `Game`.
+    pub fn board(&self) -> &GameBoard {
+        &self.rules.board
     }
-
-    /// Returns the winning sets of the `Game`.
-    pub fn winning_sets(&self) -> &Vec<WinningSet> {
-        &self.rules.winning_sets()
-    }
-
     /// Returns the players on the current game.
     pub fn players(&self) -> &[Player; 2] {
         self.rules.players()
-    }
-
-    /// Returns the [`GameConvention`] of the current game.
-    pub fn game_convention(&self) -> GameConvention {
-        self.rules.game_convention()
-    }
-
-    /// Checks if a [`Position`] belongs in the board.
-    pub fn contains_position(&self, pos: &Position) -> bool {
-        self.rules.contains_position(pos)
     }
 
     /// Returns the result of the game if it has ended.
@@ -111,18 +118,6 @@ impl Game {
         &self.state.claimed_pos
     }
 
-    /// Returns an iterator over the sets that can still give a win to a Maker and contain
-    /// a given position.
-    pub fn achievable_sets_containing(&self, pos: &Position) -> impl Iterator<Item = &WinningSet> {
-        self.rules.winning_set_ids_containing(pos).filter_map(|id| {
-            (!self.state.is_set_discarded(&id)).then(|| {
-                self.rules
-                    .winning_set(&id)
-                    .expect("id must be valid because it originated from this collection")
-            })
-        })
-    }
-
     /// Returns the positions that can be claimed in the next move.
     pub fn available_positions(&self) -> &HashSet<Position> {
         self.state.available_positions()
@@ -133,7 +128,7 @@ impl Game {
     /// Returns `Ok(Some(result))` if the move ends the game, `Ok(None)` if the game continues.
     /// If the move is invalid, returns an `Err(GameError)`.
     pub fn apply_move(&mut self, m: Move) -> Result<Option<GameResult>, GameError> {
-        self.validate_move(&m)?;
+        self.validate_move(m)?;
 
         self.process_move(m);
 
@@ -157,8 +152,8 @@ impl Game {
         Ok(self.state.result())
     }
 
-    fn validate_move(&self, m: &Move) -> Result<(), GameError> {
-        if !self.contains_position(&m.position) {
+    fn validate_move(&self, m: Move) -> Result<(), GameError> {
+        if !self.board().contains_position(&m.position) {
             return Err(GameError::PositionNotFound(m.position));
         }
 
@@ -172,11 +167,18 @@ impl Game {
         self.update_available_positions_after_move(&m)
             .expect("position should be in poset");
 
-        self.update_discarded_sets_after_move(&m);
+        self.update_evaluator_state_after_move(&m);
     }
 
     fn process_result_after_move(&mut self, m: &Move) -> Option<GameResult> {
-        let result = self.check_result_after_move(m);
+        let eval = self.rules.pattern_evaluator.evaluate(
+            m.position,
+            m.player,
+            &self.state.claimed_pos,
+            self.state.pattern_eval(),
+        );
+        let result = self.rules.game_convention.game_result(self.players(), eval);
+        // let result = self.check_result_after_move(m);
 
         if result.is_none() {
             self.advance_turn();
@@ -188,17 +190,12 @@ impl Game {
         result
     }
 
-    fn achievable_set_ids_containing(&self, pos: &Position) -> impl Iterator<Item = WinningSetId> {
-        self.rules
-            .winning_set_ids_containing(pos)
-            .filter(|id| !self.state.is_set_discarded(&id))
-    }
-
     fn update_available_positions_after_move(&mut self, m: &Move) -> Result<(), GameError> {
-        let cover_set = self.rules.positions_covering(&m.position)?;
+        let cover_set = self.rules.board.positions_covering(&m.position)?;
         for pos in cover_set {
             let all_covered_claimed = self
                 .rules
+                .board
                 .positions_covered(pos)?
                 .all(|c| self.state.is_position_claimed(c));
             if all_covered_claimed {
@@ -209,50 +206,17 @@ impl Game {
         Ok(())
     }
 
-    fn update_discarded_sets_after_move(&mut self, m: &Move) {
-        let sets_to_discard: Vec<WinningSetId> = self
-            .achievable_set_ids_containing(&m.position)
-            .filter(|id| {
-                !self
-                    .rules
-                    .winning_set(id)
-                    .expect("id must be valid because it originated from this collection")
-                    .is_achievable(&self.state.claimed_pos)
-            })
-            .collect();
-
-        for id in sets_to_discard {
-            self.state.discarded_sets.insert(id);
-        }
+    fn update_evaluator_state_after_move(&mut self, m: &Move) {
+        self.rules.pattern_evaluator.update_state(
+            m.position,
+            m.player,
+            &self.state.claimed_pos,
+            &mut self.state.pattern_eval,
+        );
     }
 
     fn set_result(&mut self, result: Option<GameResult>) {
         self.state.result = result;
-    }
-
-    fn check_result_after_move(&self, m: &Move) -> Option<GameResult> {
-        // handle case where no sets can be claimed
-        if self.state.discarded_sets.len() == self.rules.winning_sets.len() {
-            if let Some(breaker) = self.rules.players.iter().find(|pl| pl.is_breaker()) {
-                Some(GameResult::Victory(*breaker))
-            } else {
-                Some(GameResult::Draw)
-            }
-        } else if m.player.is_maker() {
-            if self.achievable_set_ids_containing(&m.position).any(|id| {
-                self.rules
-                    .winning_set(&id)
-                    .expect("id must be valid because it originated from this collection")
-                    .owner(&self.state.claimed_pos)
-                    .is_some_and(|pl| pl == m.player)
-            }) {
-                Some(GameResult::Victory(m.player))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
     }
 
     fn advance_turn(&mut self) {
@@ -271,118 +235,56 @@ impl Game {
 ///
 /// The struct consists of a [`Poset<Position>`], a collection of sets of positions, and
 /// two players.
-#[derive(Debug)]
-pub struct GameRules {
-    poset: Poset<Position>,
-    winning_sets: WinningSetList,
+#[derive(Debug, Clone)]
+pub struct GameRules<P: PatternEvaluator, C: GameConvention> {
+    board: GameBoard,
+    pattern_evaluator: P,
+    game_convention: C,
     players: [Player; 2],
 }
 
-impl GameRules {
-    /// Creates new `GameRules` from a [`Poset`], a collection of winning sets, and two players.
+impl<P: PatternEvaluator, C: GameConvention> GameRules<P, C> {
+    /// Creates a new `GameRules` struct.
     pub fn new(
-        poset: Poset<Position>,
-        winning_sets: Vec<WinningSet>,
+        board: GameBoard,
+        pattern_evaluator: P,
+        game_convention: C,
         first_player: PlayerRole,
         second_player: PlayerRole,
     ) -> Result<Self, GameError> {
-        if poset.is_empty() {
-            return Err(GameError::EmptyBoard);
-        }
-
-        if winning_sets.is_empty() {
-            return Err(GameError::NoWinningSets);
-        }
-
-        if winning_sets.iter().any(|s| s.is_empty()) {
-            return Err(GameError::EmptyWinningSet);
-        }
-
-        let winning_sets: WinningSetList = winning_sets.into_iter().collect();
-
-        // assert all winning sets are subsets of the poset
-        if let Some(set) = winning_sets
-            .0
-            .iter()
-            .find(|s| !poset.contains_all_elements(s.positions()))
-        {
-            return Err(GameError::SetNotSubsetOfPoset(set.clone()));
-        }
-
-        if first_player == second_player && first_player == PlayerRole::Breaker {
-            return Err(GameError::BothPlayersAreBreaker);
+        if !game_convention.validate_players(&[first_player, second_player]) {
+            return Err(GameError::InvalidPlayers);
         }
 
         let (player_one, player_two) = (Player::A(first_player), Player::B(second_player));
 
         Ok(Self {
-            poset,
-            winning_sets,
+            board,
+            pattern_evaluator,
+            game_convention,
             players: [player_one, player_two],
         })
     }
 
-    /// Returns the poset of the `GameRules`.
-    pub fn poset(&self) -> &Poset<Position> {
-        &self.poset
+    /// Creates a `GameState` from `GameRules`.
+    fn create_state(&self) -> GameState<P::State> {
+        GameState {
+            current_player: Some(self.players[0]),
+            claimed_pos: HashMap::new(),
+            available_pos: self.board.starting_positions().copied().collect(),
+            pattern_eval: self.pattern_evaluator.init_state(),
+            result: None,
+        }
     }
 
-    /// Returns the winning sets of the `GameRules`.
-    pub fn winning_sets(&self) -> &Vec<WinningSet> {
-        &self.winning_sets.vec()
+    /// Returns the poset of the `GameRules`.
+    pub fn poset(&self) -> &GameBoard {
+        &self.board
     }
 
     /// Returns the players on the current `GameRules`.
     pub fn players(&self) -> &[Player; 2] {
         &self.players
-    }
-
-    /// Returns the [`GameConvention`] of the current `GameRules`.
-    pub fn game_convention(&self) -> GameConvention {
-        if self.players().iter().any(|pl| pl.is_breaker()) {
-            GameConvention::MakerBreaker
-        } else {
-            GameConvention::MakerMaker
-        }
-    }
-
-    /// Checks if a [`Position`] belongs in the board.
-    pub fn contains_position(&self, pos: &Position) -> bool {
-        self.poset.contains_element(pos)
-    }
-
-    /// Returns the positions covered (i.e. the predecessors) of a given position.
-    ///
-    /// If there are no predecessors it returns an empty iterator. Returns an error if the
-    /// position is not in the poset.
-    pub fn positions_covered(
-        &self,
-        pos: &Position,
-    ) -> Result<impl Iterator<Item = &Position>, GameError> {
-        self.poset
-            .covered_set(pos)
-            .ok_or(GameError::PositionNotFound(*pos))
-    }
-
-    /// Returns the positions covering (i.e. the succesors) of a given position.
-    ///
-    /// If there are no successors it returns an empty iterator. Returns an error if the
-    /// position is not in the poset.
-    pub fn positions_covering(
-        &self,
-        pos: &Position,
-    ) -> Result<impl Iterator<Item = &Position>, GameError> {
-        self.poset
-            .cover_set(pos)
-            .ok_or(GameError::PositionNotFound(*pos))
-    }
-
-    fn winning_set_ids_containing(&self, pos: &Position) -> impl Iterator<Item = WinningSetId> {
-        self.winning_sets.set_ids_containing(pos)
-    }
-
-    fn winning_set(&self, id: &WinningSetId) -> Option<&WinningSet> {
-        self.winning_sets.get_set(id)
     }
 }
 
@@ -392,26 +294,25 @@ impl GameRules {
 /// have been claimed, which are currently available, discarded winning sets,
 /// and the final result (if any).
 #[derive(Debug, Clone)]
-pub struct GameState {
+pub struct GameState<S> {
     current_player: Option<Player>,
     claimed_pos: HashMap<Position, Player>,
     available_pos: HashSet<Position>,
-    discarded_sets: HashSet<WinningSetId>,
+    pattern_eval: S,
     result: Option<GameResult>,
 }
 
-impl GameState {
-    /// Creates a `GameState` given some `GameRules`.
-    fn new(rules: &GameRules) -> Self {
-        let available_pos = rules.poset.minimal_elements().copied().collect();
+impl<S> GameState<S> {
+    pub fn pattern_eval(&self) -> &S {
+        &self.pattern_eval
+    }
 
-        Self {
-            current_player: Some(rules.players[0]),
-            claimed_pos: HashMap::new(),
-            available_pos,
-            discarded_sets: HashSet::new(),
-            result: None,
-        }
+    pub fn claimed_positions(&self) -> &HashMap<Position, Player> {
+        &self.claimed_pos
+    }
+
+    fn pattern_eval_mut(&mut self) -> &mut S {
+        &mut self.pattern_eval
     }
 
     /// Returns the result of the game if it has ended.
@@ -437,10 +338,6 @@ impl GameState {
 
     fn is_position_available(&self, pos: &Position) -> bool {
         self.available_positions().contains(pos)
-    }
-
-    fn is_set_discarded(&self, set_id: &WinningSetId) -> bool {
-        self.discarded_sets.contains(set_id)
     }
 
     fn assign_position(&mut self, pos: Position, player: Player) -> Option<Player> {
@@ -477,20 +374,12 @@ impl GameState {
 /// Errors that can occur when interacting with a [`Game`].
 #[derive(Debug, Error)]
 pub enum GameError {
-    #[error("Failed to create new Game because the board would be empty")]
-    EmptyBoard,
-    #[error("Failed to create new Game because there is an empty winning set")]
-    EmptyWinningSet,
-    #[error("Failed to create new Game because there is no winning sets")]
-    NoWinningSets,
-    #[error("Failed to create new Game because {0} is not a subset of the poset")]
-    SetNotSubsetOfPoset(WinningSet),
     #[error("Failed to make move: {0}")]
     InvalidMove(InvalidMove),
     #[error("Failed to find position {0} on the game's board")]
     PositionNotFound(Position),
-    #[error("Failed to create new Game because both players can't be Breaker")]
-    BothPlayersAreBreaker,
+    #[error("Failed to create new Game because players are not compatible with the convention")]
+    InvalidPlayers,
 }
 
 /// Kinds of invalid moves
@@ -513,12 +402,6 @@ impl std::fmt::Display for InvalidMove {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum GameConvention {
-    MakerMaker,
-    MakerBreaker,
-}
-
 /// The outcome of a finished game.
 #[derive(Debug, Clone, Copy)]
 pub enum GameResult {
@@ -537,181 +420,17 @@ impl std::fmt::Display for GameResult {
     }
 }
 
-/// A collection of winning configurations, each represented as a [`WinningSet`].
-///
-/// All of the winning sets in the collection should be non-empty, and the collection
-/// should have at least one winning set.
-///
-/// Each set is assigned an implicit [`WinningSetId`] (its index in the collection).
-/// The order of sets is stable but otherwise semantically irrelevant.
-#[derive(Debug, Clone)]
-struct WinningSetList(Vec<WinningSet>);
-
-impl WinningSetList {
-    fn vec(&self) -> &Vec<WinningSet> {
-        &self.0
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn get_set(&self, id: &WinningSetId) -> Option<&WinningSet> {
-        self.0.get(id.0)
-    }
-
-    fn set_ids(&self) -> impl Iterator<Item = WinningSetId> {
-        (0..self.len()).map(WinningSetId)
-    }
-
-    fn set_ids_containing(&self, pos: &Position) -> impl Iterator<Item = WinningSetId> {
-        self.0
-            .iter()
-            .enumerate()
-            .filter(|(_, set)| set.contains_pos(pos))
-            .map(|(i, _)| i.into())
-    }
-}
-
-impl FromIterator<WinningSet> for WinningSetList {
-    fn from_iter<T: IntoIterator<Item = WinningSet>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
-    }
-}
-
-/// A set of positions that, if entirely claimed by a Maker, constitutes a win.
-#[derive(Debug, Clone)]
-pub struct WinningSet(HashSet<Position>);
-
-impl WinningSet {
-    /// Returns the `WinningSet` as a `HashSet<Position>`.
-    pub fn as_set(&self) -> &HashSet<Position> {
-        &self.0
-    }
-
-    /// Returns and iterator over the [`Position`]s of a `WinningSet`.
-    pub fn positions(&self) -> impl Iterator<Item = &Position> {
-        self.0.iter()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn contains_pos(&self, pos: &Position) -> bool {
-        self.0.contains(pos)
-    }
-
-    /// Checks if a `WinningSet` can be the win condition of some Maker.
-    fn is_achievable(&self, claimed_pos: &HashMap<Position, Player>) -> bool {
-        let mut owners = self.0.iter().filter_map(|pos| claimed_pos.get(pos));
-        let Some(first) = owners.next() else {
-            return true;
-        };
-        if first.is_breaker() {
-            return false;
-        }
-        owners.all(|pl| pl == first)
-    }
-
-    /// Returns the Maker that has claimed all the positions of a `WinningSet` if there is one.
-    fn owner(&self, claimed_pos: &HashMap<Position, Player>) -> Option<Player> {
-        let mut potential_owners = self.0.iter().map(|pos| claimed_pos.get(pos));
-
-        let first = potential_owners
-            .next()
-            .expect("iterator should not be empty because winning set should not be empty");
-
-        match first {
-            Some(player) => {
-                if player.is_maker() {
-                    if potential_owners.all(|o| o == Some(player)) {
-                        Some(*player)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
-            None => None,
-        }
-    }
-}
-
-impl From<HashSet<Position>> for WinningSet {
-    fn from(value: HashSet<Position>) -> Self {
-        Self(value)
-    }
-}
-
-impl FromIterator<Position> for WinningSet {
-    fn from_iter<T: IntoIterator<Item = Position>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
-    }
-}
-
-impl std::fmt::Display for WinningSet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Set with positions: {{")?;
-        let mut first = true;
-        for pos in self.positions() {
-            if !first {
-                write!(f, ", ")?;
-            }
-            first = false;
-            write!(f, "{}", pos)?;
-        }
-        write!(f, "}}")
-    }
-}
-
-/// A helper struct to keep track of the `WinningSetList` in a `GameRules` configuration.
-///
-/// These ids assume that the corresponding `WinningSetList` struct is not modified after
-/// creation, and are only valid for the lifetime of that struct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct WinningSetId(usize);
-
-impl From<usize> for WinningSetId {
-    fn from(value: usize) -> Self {
-        Self(value)
-    }
-}
-
-/// A position in the game’s poset, represented as a unique index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Position(usize);
-
-impl Position {
-    fn index(&self) -> usize {
-        self.0
-    }
-}
-
-impl From<usize> for Position {
-    fn from(value: usize) -> Self {
-        Self(value)
-    }
-}
-
-impl std::fmt::Display for Position {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 /// The role a player takes in the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PlayerRole {
     /// Aims to claim an entire winning set.
     Maker,
-    /// Aims to prevent Maker from claiming any winning set.
+    /// Aims to prevent their from claiming any winning set.
     Breaker,
+    /// Aims to not claim any winning set in its entirety.
+    Avoider,
+    /// Aims to force their opponent to claim a winning set.
+    Enforcer,
 }
 
 impl std::fmt::Display for PlayerRole {
@@ -719,6 +438,8 @@ impl std::fmt::Display for PlayerRole {
         match self {
             PlayerRole::Maker => write!(f, "Maker"),
             PlayerRole::Breaker => write!(f, "Breaker"),
+            PlayerRole::Avoider => write!(f, "Avoider"),
+            PlayerRole::Enforcer => write!(f, "Enforcer"),
         }
     }
 }
@@ -734,24 +455,10 @@ pub enum Player {
 }
 
 impl Player {
-    fn player_role(&self) -> PlayerRole {
+    pub fn role(&self) -> PlayerRole {
         match self {
             Player::A(player_role) => *player_role,
             Player::B(player_role) => *player_role,
-        }
-    }
-
-    fn is_maker(&self) -> bool {
-        match self.player_role() {
-            PlayerRole::Maker => true,
-            PlayerRole::Breaker => false,
-        }
-    }
-
-    fn is_breaker(&self) -> bool {
-        match self.player_role() {
-            PlayerRole::Maker => false,
-            PlayerRole::Breaker => true,
         }
     }
 }
