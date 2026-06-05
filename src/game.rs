@@ -16,12 +16,21 @@ use std::{
     sync::Arc,
 };
 
+use thiserror::Error;
+
 use crate::{
-    board::{GameBoard, Position},
     convention::GameConvention,
+    game::{
+        board::{GameBoard, Position},
+        rules::{GameRules, Player, PlayerRole},
+        state::GameState,
+    },
     pattern::PatternEvaluator,
 };
-use thiserror::Error;
+
+pub mod board;
+pub mod rules;
+pub mod state;
 
 #[derive(Debug, Error)]
 pub enum CollectionParseError {
@@ -47,14 +56,14 @@ where
 {
     /// Creates a new `Game` from a [`Poset`], a collection of winning sets, and two players.
     pub fn new(
-        poset: GameBoard,
+        board: GameBoard,
         pattern_evaluator: P,
         game_convention: C,
         first_player: PlayerRole,
         second_player: PlayerRole,
     ) -> Result<Self, GameError> {
         let rules = Arc::new(GameRules::new(
-            poset,
+            board,
             pattern_evaluator,
             game_convention,
             first_player,
@@ -81,7 +90,7 @@ where
 
     /// Returns the `GameBoard` of the `Game`.
     pub fn board(&self) -> &GameBoard {
-        &self.rules.board
+        &self.rules.board()
     }
     /// Returns the players on the current game.
     pub fn players(&self) -> &[Player; 2] {
@@ -115,7 +124,7 @@ where
 
     /// Returns a map of the positions that have already been claimed by a player.
     pub fn claimed_positions(&self) -> &HashMap<Position, Player> {
-        &self.state.claimed_pos
+        &self.state.claimed_positions()
     }
 
     /// Returns the positions that can be claimed in the next move.
@@ -231,146 +240,6 @@ where
     }
 }
 
-/// The rules of a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
-///
-/// The struct consists of a [`Poset<Position>`], a collection of sets of positions, and
-/// two players.
-#[derive(Debug, Clone)]
-pub struct GameRules<P: PatternEvaluator, C: GameConvention> {
-    board: GameBoard,
-    pattern_evaluator: P,
-    game_convention: C,
-    players: [Player; 2],
-}
-
-impl<P: PatternEvaluator, C: GameConvention> GameRules<P, C> {
-    /// Creates a new `GameRules` struct.
-    pub fn new(
-        board: GameBoard,
-        pattern_evaluator: P,
-        game_convention: C,
-        first_player: PlayerRole,
-        second_player: PlayerRole,
-    ) -> Result<Self, GameError> {
-        if !game_convention.validate_players(&[first_player, second_player]) {
-            return Err(GameError::InvalidPlayers);
-        }
-
-        let (player_one, player_two) = (Player::A(first_player), Player::B(second_player));
-
-        Ok(Self {
-            board,
-            pattern_evaluator,
-            game_convention,
-            players: [player_one, player_two],
-        })
-    }
-
-    /// Creates a `GameState` from `GameRules`.
-    fn create_state(&self) -> GameState<P::State> {
-        GameState {
-            current_player: Some(self.players[0]),
-            claimed_pos: HashMap::new(),
-            available_pos: self.board.starting_positions().copied().collect(),
-            pattern_eval: self.pattern_evaluator.init_state(),
-            result: None,
-        }
-    }
-
-    /// Returns the poset of the `GameRules`.
-    pub fn poset(&self) -> &GameBoard {
-        &self.board
-    }
-
-    /// Returns the players on the current `GameRules`.
-    pub fn players(&self) -> &[Player; 2] {
-        &self.players
-    }
-}
-
-/// A data structure to store the state of a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
-///
-/// Stores the mutable state of a single game: whose turn it is, which positions
-/// have been claimed, which are currently available, discarded winning sets,
-/// and the final result (if any).
-#[derive(Debug, Clone)]
-pub struct GameState<S> {
-    current_player: Option<Player>,
-    claimed_pos: HashMap<Position, Player>,
-    available_pos: HashSet<Position>,
-    pattern_eval: S,
-    result: Option<GameResult>,
-}
-
-impl<S> GameState<S> {
-    pub fn pattern_eval(&self) -> &S {
-        &self.pattern_eval
-    }
-
-    pub fn claimed_positions(&self) -> &HashMap<Position, Player> {
-        &self.claimed_pos
-    }
-
-    fn pattern_eval_mut(&mut self) -> &mut S {
-        &mut self.pattern_eval
-    }
-
-    /// Returns the result of the game if it has ended.
-    fn result(&self) -> Option<GameResult> {
-        self.result
-    }
-
-    fn is_game_finished(&self) -> bool {
-        self.result().is_some()
-    }
-
-    fn current_player(&self) -> Option<Player> {
-        self.current_player
-    }
-
-    fn position_owner(&self, pos: &Position) -> Option<&Player> {
-        self.claimed_pos.get(pos)
-    }
-
-    fn is_position_claimed(&self, pos: &Position) -> bool {
-        self.claimed_pos.contains_key(pos)
-    }
-
-    fn is_position_available(&self, pos: &Position) -> bool {
-        self.available_positions().contains(pos)
-    }
-
-    fn assign_position(&mut self, pos: Position, player: Player) -> Option<Player> {
-        self.claimed_pos.insert(pos, player)
-    }
-
-    fn is_move_valid(&self, m: &Move) -> Result<(), GameError> {
-        if self.is_game_finished() {
-            return Err(GameError::InvalidMove(InvalidMove::GameHasFinished));
-        }
-
-        if self
-            .current_player
-            .expect("there should be some player if game has not finished yet")
-            != m.player
-        {
-            return Err(GameError::InvalidMove(InvalidMove::OutOfTurn(
-                self.current_player.unwrap(),
-            )));
-        }
-
-        if !self.is_position_available(&m.position) {
-            return Err(GameError::InvalidMove(InvalidMove::PositionNotAvailable));
-        }
-
-        Ok(())
-    }
-
-    fn available_positions(&self) -> &HashSet<Position> {
-        &self.available_pos
-    }
-}
-
 /// Errors that can occur when interacting with a [`Game`].
 #[derive(Debug, Error)]
 pub enum GameError {
@@ -403,7 +272,7 @@ impl std::fmt::Display for InvalidMove {
 }
 
 /// The outcome of a finished game.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameResult {
     /// The specified player won.
     Victory(Player),
@@ -416,58 +285,6 @@ impl std::fmt::Display for GameResult {
         match self {
             GameResult::Victory(player) => write!(f, "{} won!", player),
             GameResult::Draw => write!(f, "Game ended in a draw."),
-        }
-    }
-}
-
-/// The role a player takes in the game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PlayerRole {
-    /// Aims to claim an entire winning set.
-    Maker,
-    /// Aims to prevent their from claiming any winning set.
-    Breaker,
-    /// Aims to not claim any winning set in its entirety.
-    Avoider,
-    /// Aims to force their opponent to claim a winning set.
-    Enforcer,
-}
-
-impl std::fmt::Display for PlayerRole {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PlayerRole::Maker => write!(f, "Maker"),
-            PlayerRole::Breaker => write!(f, "Breaker"),
-            PlayerRole::Avoider => write!(f, "Avoider"),
-            PlayerRole::Enforcer => write!(f, "Enforcer"),
-        }
-    }
-}
-
-/// A participant in the game, combining an identity (A/B) with a role (Maker/Breaker).
-///
-/// In Maker‑Maker games, both players are `PlayerRole::Maker`; in Maker‑Breaker games,
-/// one is Maker and the other Breaker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Player {
-    A(PlayerRole),
-    B(PlayerRole),
-}
-
-impl Player {
-    pub fn role(&self) -> PlayerRole {
-        match self {
-            Player::A(player_role) => *player_role,
-            Player::B(player_role) => *player_role,
-        }
-    }
-}
-
-impl std::fmt::Display for Player {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Player::A(player_role) => write!(f, "Player A ({})", player_role),
-            Player::B(player_role) => write!(f, "Player B ({})", player_role),
         }
     }
 }

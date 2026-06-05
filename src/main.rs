@@ -1,3 +1,0 @@
-mod poset;
-
-fn main() {}

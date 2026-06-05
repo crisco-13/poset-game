@@ -1,6 +1,7 @@
-use crate::{
+use crate::game::{
+    GameResult,
     board::BoardEvaluation,
-    game::{GameResult, Player, PlayerRole},
+    rules::{Player, PlayerRole},
 };
 
 #[derive(Clone)]

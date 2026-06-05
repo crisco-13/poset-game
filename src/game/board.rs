@@ -1,7 +1,7 @@
-use crate::{
-    game::{CollectionParseError, GameError, Player},
-    poset::Poset,
-};
+use crate::game::{CollectionParseError, GameError, Player};
+use poset::Poset;
+
+pub mod poset;
 
 pub enum BoardEvaluation {
     SetCompleted { owner: Player },
