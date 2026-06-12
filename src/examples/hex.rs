@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
 use crate::{
-    convention::StrongPositional,
+    convention::GameConvention,
     game::{
         Game,
         board::{GameBoard, Position, poset::Poset},
         rules::{Player, PlayerRole},
     },
-    pattern::fixed_connection::FixedConnection,
+    pattern::fixed_connection::{FixedConnection, FixedConnectionConfig},
 };
 
 /// Creates a standard Hex game on an `size × size` board.
@@ -18,7 +18,7 @@ use crate::{
 /// # Panics
 ///
 /// Panics if `size == 0` or if the internal construction fails (which indicates a bug).
-pub fn hex(size: usize) -> Game<FixedConnection, StrongPositional> {
+pub fn hex(size: usize) -> Game<FixedConnection> {
     assert!(size > 0, "Hex board size must be positive");
 
     let n = size;
@@ -26,7 +26,6 @@ pub fn hex(size: usize) -> Game<FixedConnection, StrongPositional> {
 
     let elements = (0..n_cells).map(Position::from);
     let poset = Poset::from_elements(elements);
-    let board = GameBoard::try_from(poset).expect("valid board");
 
     let player_a = Player::A(PlayerRole::Maker);
     let player_b = Player::B(PlayerRole::Maker);
@@ -101,13 +100,13 @@ pub fn hex(size: usize) -> Game<FixedConnection, StrongPositional> {
         edges.push((bottom_virtual, Position::from((n - 1) * n + c)));
     }
 
-    let fixed_conn =
-        FixedConnection::new(terminal_nodes, edges, &board).expect("Hex connection graph valid");
+    let fixed_conn_config = FixedConnectionConfig::new(terminal_nodes, edges);
 
-    Game::new(
+    let board = GameBoard::new(fixed_conn_config, poset).expect("Hex board should be valid");
+
+    Game::new_with_board(
         board,
-        fixed_conn,
-        StrongPositional,
+        GameConvention::StrongPositional,
         PlayerRole::Maker,
         PlayerRole::Maker,
     )

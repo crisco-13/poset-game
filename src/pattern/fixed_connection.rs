@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::{
     game::{
-        board::{BoardEvaluation, GameBoard, Position},
+        board::{BoardEvaluation, Position},
         rules::Player,
     },
     pattern::PatternEvaluator,
@@ -40,89 +40,6 @@ pub struct FixedConnection {
 }
 
 impl FixedConnection {
-    /// Creates a new `FixedConnection` that is compatible with a given [`GameBoard`].
-    ///
-    /// # Arguments
-    ///
-    /// * `terminal_nodes` - Virtual [`Position`]s (they must **not** belong to the board)
-    ///   associated with each player. Every player must have at least two terminal nodes.
-    /// * `edges` - Pairs of [`Position`]s representing neighbor relations. Every position
-    ///   mentioned in an edge must appear either in the board or in one of the terminal lists.
-    /// * `board` - The game board. Its positions are automatically included in the connection
-    ///   graph.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if any of the validation rules are violated.
-    pub fn new(
-        terminal_nodes: HashMap<Player, HashSet<Position>>,
-        edges: impl IntoIterator<Item = (Position, Position)>,
-        board: &GameBoard,
-    ) -> Result<Self, FixedConnectionError> {
-        for (player, nodes) in &terminal_nodes {
-            if nodes.len() < 2 {
-                return Err(FixedConnectionError::NotEnoughTerminalNodes(*player));
-            }
-        }
-
-        for (player, nodes) in &terminal_nodes {
-            let mut seen = HashSet::new();
-            for pos in nodes {
-                if !seen.insert(*pos) {
-                    return Err(FixedConnectionError::DuplicateTerminalInPlayer(
-                        *pos, *player,
-                    ));
-                }
-            }
-        }
-
-        for pos in terminal_nodes.values().flat_map(|v| v.iter()) {
-            if board.contains_position(pos) {
-                return Err(FixedConnectionError::TerminalOverlapsBoard(*pos));
-            }
-        }
-
-        let mut all_terminals = HashSet::new();
-        for pos in terminal_nodes.values().flat_map(|v| v.iter()) {
-            if !all_terminals.insert(*pos) {
-                return Err(FixedConnectionError::DuplicateTerminalAcrossPlayers(*pos));
-            }
-        }
-
-        let mut graph = UnGraph::<Position, ()>::new_undirected();
-        let mut node_indices = HashMap::new();
-
-        for pos in board.poset().elements() {
-            let idx = graph.add_node(*pos);
-            node_indices.insert(*pos, idx);
-        }
-
-        for pos in &all_terminals {
-            let idx = graph.add_node(*pos);
-            node_indices.insert(*pos, idx);
-        }
-
-        for (a, b) in edges {
-            let idx_a = node_indices
-                .get(&a)
-                .ok_or(FixedConnectionError::InvalidEdge(a, b))?;
-            let idx_b = node_indices
-                .get(&b)
-                .ok_or(FixedConnectionError::InvalidEdge(a, b))?;
-            graph.add_edge(*idx_a, *idx_b, ());
-        }
-
-        if petgraph::algo::connected_components(&graph) != 1 {
-            return Err(FixedConnectionError::DisconnectedGraph);
-        }
-
-        Ok(FixedConnection {
-            graph,
-            node_indices,
-            terminal_nodes,
-        })
-    }
-
     /// Returns the number of positions including those in the `GameBoard` and the virtual
     /// positions associated to the terminal nodes.
     fn total_node_count(&self) -> usize {
@@ -182,8 +99,44 @@ impl FixedConnectionState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedConnectionConfig {
+    terminal_nodes: HashMap<Player, HashSet<Position>>,
+    edges: Vec<(Position, Position)>,
+}
+
+impl FixedConnectionConfig {
+    pub fn new(
+        terminal_nodes: HashMap<Player, HashSet<Position>>,
+        edges: Vec<(Position, Position)>,
+    ) -> Self {
+        Self {
+            terminal_nodes,
+            edges,
+        }
+    }
+
+    pub fn new_empty() -> Self {
+        Self {
+            terminal_nodes: HashMap::new(),
+            edges: vec![],
+        }
+    }
+}
+
+impl Default for FixedConnectionConfig {
+    fn default() -> Self {
+        Self {
+            terminal_nodes: Default::default(),
+            edges: Default::default(),
+        }
+    }
+}
+
 impl PatternEvaluator for FixedConnection {
     type State = FixedConnectionState;
+    type Config = FixedConnectionConfig;
+    type Error = FixedConnectionError;
 
     fn evaluate(
         &self,
@@ -247,5 +200,78 @@ impl PatternEvaluator for FixedConnection {
         }
 
         Self::State { union_finds }
+    }
+
+    fn build(
+        config: Self::Config,
+        poset: &crate::game::board::poset::Poset<Position>,
+    ) -> Result<Self, Self::Error>
+    where
+        Self: Sized,
+    {
+        let (terminal_nodes, edges) = (config.terminal_nodes, config.edges);
+
+        for (player, nodes) in &terminal_nodes {
+            if nodes.len() < 2 {
+                return Err(FixedConnectionError::NotEnoughTerminalNodes(*player));
+            }
+        }
+
+        for (player, nodes) in &terminal_nodes {
+            let mut seen = HashSet::new();
+            for pos in nodes {
+                if !seen.insert(*pos) {
+                    return Err(FixedConnectionError::DuplicateTerminalInPlayer(
+                        *pos, *player,
+                    ));
+                }
+            }
+        }
+
+        for pos in terminal_nodes.values().flat_map(|v| v.iter()) {
+            if poset.contains_element(pos) {
+                return Err(FixedConnectionError::TerminalOverlapsBoard(*pos));
+            }
+        }
+
+        let mut all_terminals = HashSet::new();
+        for pos in terminal_nodes.values().flat_map(|v| v.iter()) {
+            if !all_terminals.insert(*pos) {
+                return Err(FixedConnectionError::DuplicateTerminalAcrossPlayers(*pos));
+            }
+        }
+
+        let mut graph = UnGraph::<Position, ()>::new_undirected();
+        let mut node_indices = HashMap::new();
+
+        for pos in poset.elements() {
+            let idx = graph.add_node(*pos);
+            node_indices.insert(*pos, idx);
+        }
+
+        for pos in &all_terminals {
+            let idx = graph.add_node(*pos);
+            node_indices.insert(*pos, idx);
+        }
+
+        for (a, b) in edges {
+            let idx_a = node_indices
+                .get(&a)
+                .ok_or(FixedConnectionError::InvalidEdge(a, b))?;
+            let idx_b = node_indices
+                .get(&b)
+                .ok_or(FixedConnectionError::InvalidEdge(a, b))?;
+            graph.add_edge(*idx_a, *idx_b, ());
+        }
+
+        if petgraph::algo::connected_components(&graph) != 1 {
+            return Err(FixedConnectionError::DisconnectedGraph);
+        }
+
+        Ok(FixedConnection {
+            graph,
+            node_indices,
+            terminal_nodes,
+        })
     }
 }

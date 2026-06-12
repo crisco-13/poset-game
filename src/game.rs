@@ -21,7 +21,7 @@ use thiserror::Error;
 use crate::{
     convention::GameConvention,
     game::{
-        board::{GameBoard, Position},
+        board::{GameBoard, Position, poset::Poset},
         rules::{GameRules, Player, PlayerRole},
         state::GameState,
     },
@@ -40,31 +40,49 @@ pub enum CollectionParseError {
 
 /// A data structure for a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
 #[derive(Debug, Clone)]
-pub struct Game<P, C>
+pub struct Game<P>
 where
-    P: PatternEvaluator,
-    C: GameConvention,
+    P: PatternEvaluator + Clone,
+    P::State: Clone,
 {
-    rules: Arc<GameRules<P, C>>,
+    rules: Arc<GameRules<P>>,
     state: GameState<P::State>,
 }
 
-impl<P, C> Game<P, C>
+impl<P> Game<P>
 where
-    P: PatternEvaluator,
-    C: GameConvention,
+    P: PatternEvaluator + Clone,
+    P::State: Clone,
 {
-    /// Creates a new `Game` from a [`Poset`], a collection of winning sets, and two players.
     pub fn new(
-        board: GameBoard,
-        pattern_evaluator: P,
-        game_convention: C,
+        evaluator_config: P::Config,
+        poset: Poset<Position>,
+        game_convention: GameConvention,
         first_player: PlayerRole,
         second_player: PlayerRole,
     ) -> Result<Self, GameError> {
         let rules = Arc::new(GameRules::new(
+            evaluator_config,
+            poset,
+            game_convention,
+            first_player,
+            second_player,
+        )?);
+
+        let state = rules.create_state();
+
+        Ok(Self { rules, state })
+    }
+
+    /// Creates a new `Game` from a [`Poset`], a collection of winning sets, and two players.
+    pub fn new_with_board(
+        board: GameBoard<P>,
+        game_convention: GameConvention,
+        first_player: PlayerRole,
+        second_player: PlayerRole,
+    ) -> Result<Self, GameError> {
+        let rules = Arc::new(GameRules::new_with_board(
             board,
-            pattern_evaluator,
             game_convention,
             first_player,
             second_player,
@@ -76,11 +94,15 @@ where
     }
 
     /// Creates a new `Game` with given `GameRules`
-    pub fn new_with_rules(rules: GameRules<P, C>) -> Self {
+    pub fn new_with_rules(rules: GameRules<P>) -> Self {
         let rules = Arc::new(rules);
         let state = rules.create_state();
 
         Self { rules, state }
+    }
+
+    pub fn snapshot(self) -> Self {
+        self.clone()
     }
 
     /// Resets the game with the same `GameRules` and a clean `GameState`.
@@ -89,8 +111,8 @@ where
     }
 
     /// Returns the `GameBoard` of the `Game`.
-    pub fn board(&self) -> &GameBoard {
-        &self.rules.board()
+    pub fn board(&self) -> &GameBoard<P> {
+        self.rules.board()
     }
     /// Returns the players on the current game.
     pub fn players(&self) -> &[Player; 2] {
@@ -124,7 +146,7 @@ where
 
     /// Returns a map of the positions that have already been claimed by a player.
     pub fn claimed_positions(&self) -> &HashMap<Position, Player> {
-        &self.state.claimed_positions()
+        self.state.claimed_positions()
     }
 
     /// Returns the positions that can be claimed in the next move.
@@ -180,7 +202,7 @@ where
     }
 
     fn process_result_after_move(&mut self, m: &Move) -> Option<GameResult> {
-        let eval = self.rules.pattern_evaluator.evaluate(
+        let eval = self.rules.pattern_evaluator().evaluate(
             m.position,
             m.player,
             &self.state.claimed_pos,
@@ -216,7 +238,7 @@ where
     }
 
     fn update_evaluator_state_after_move(&mut self, m: &Move) {
-        self.rules.pattern_evaluator.update_state(
+        self.rules.pattern_evaluator().update_state(
             m.position,
             m.player,
             &self.state.claimed_pos,
@@ -249,6 +271,8 @@ pub enum GameError {
     PositionNotFound(Position),
     #[error("Failed to create new Game because players are not compatible with the convention")]
     InvalidPlayers,
+    #[error("Failed to create new Game because the board is invalid:\n{0}")]
+    InvalidBoard(String),
 }
 
 /// Kinds of invalid moves
@@ -325,6 +349,10 @@ impl MoveSequence {
 
     pub fn len(&self) -> usize {
         self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub fn push_move(&mut self, m: Move) {

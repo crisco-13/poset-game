@@ -1,6 +1,10 @@
 use crate::{
     convention::GameConvention,
-    game::{GameError, board::GameBoard, state::GameState},
+    game::{
+        GameError,
+        board::{GameBoard, Position, poset::Poset},
+        state::GameState,
+    },
     pattern::PatternEvaluator,
 };
 
@@ -9,19 +13,40 @@ use crate::{
 /// The struct consists of a [`Poset<Position>`], a collection of sets of positions, and
 /// two players.
 #[derive(Debug, Clone)]
-pub struct GameRules<P: PatternEvaluator, C: GameConvention> {
-    pub(super) board: GameBoard,
-    pub(super) pattern_evaluator: P,
-    pub(super) game_convention: C,
+pub struct GameRules<P: PatternEvaluator> {
+    pub(super) board: GameBoard<P>,
+    pub(super) game_convention: GameConvention,
     pub(super) players: [Player; 2],
 }
 
-impl<P: PatternEvaluator, C: GameConvention> GameRules<P, C> {
-    /// Creates a new `GameRules` struct.
+impl<P: PatternEvaluator> GameRules<P> {
     pub fn new(
-        board: GameBoard,
-        pattern_evaluator: P,
-        game_convention: C,
+        evaluator_config: P::Config,
+        poset: Poset<Position>,
+        game_convention: GameConvention,
+        first_player: PlayerRole,
+        second_player: PlayerRole,
+    ) -> Result<Self, GameError> {
+        if !game_convention.validate_players(&[first_player, second_player]) {
+            return Err(GameError::InvalidPlayers);
+        }
+
+        let (player_one, player_two) = (Player::A(first_player), Player::B(second_player));
+
+        let board = GameBoard::new(evaluator_config, poset)
+            .map_err(|err| GameError::InvalidBoard(err.to_string()))?;
+
+        Ok(Self {
+            board,
+            game_convention,
+            players: [player_one, player_two],
+        })
+    }
+
+    /// Creates a new `GameRules` struct.
+    pub fn new_with_board(
+        board: GameBoard<P>,
+        game_convention: GameConvention,
         first_player: PlayerRole,
         second_player: PlayerRole,
     ) -> Result<Self, GameError> {
@@ -33,7 +58,6 @@ impl<P: PatternEvaluator, C: GameConvention> GameRules<P, C> {
 
         Ok(Self {
             board,
-            pattern_evaluator,
             game_convention,
             players: [player_one, player_two],
         })
@@ -44,12 +68,12 @@ impl<P: PatternEvaluator, C: GameConvention> GameRules<P, C> {
         GameState::new(
             self.players[0],
             self.board.starting_positions().copied().collect(),
-            self.pattern_evaluator.init_state(),
+            self.pattern_evaluator().init_state(),
         )
     }
 
     /// Returns the poset of the `GameRules`.
-    pub fn poset(&self) -> &GameBoard {
+    pub fn poset(&self) -> &GameBoard<P> {
         &self.board
     }
 
@@ -58,12 +82,12 @@ impl<P: PatternEvaluator, C: GameConvention> GameRules<P, C> {
         &self.players
     }
 
-    pub fn board(&self) -> &GameBoard {
+    pub fn board(&self) -> &GameBoard<P> {
         &self.board
     }
 
     pub fn pattern_evaluator(&self) -> &P {
-        &self.pattern_evaluator
+        &self.board.pattern_evaluator
     }
 }
 
@@ -88,6 +112,12 @@ impl std::fmt::Display for PlayerRole {
             PlayerRole::Avoider => write!(f, "Avoider"),
             PlayerRole::Enforcer => write!(f, "Enforcer"),
         }
+    }
+}
+
+impl Default for PlayerRole {
+    fn default() -> Self {
+        PlayerRole::Maker
     }
 }
 

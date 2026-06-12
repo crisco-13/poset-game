@@ -1,5 +1,9 @@
-use crate::game::{CollectionParseError, GameError, Player};
+use crate::{
+    game::{GameError, Player},
+    pattern::PatternEvaluator,
+};
 use poset::Poset;
+use thiserror::Error;
 
 pub mod poset;
 
@@ -9,14 +13,38 @@ pub enum BoardEvaluation {
     Ongoing,
 }
 
-#[derive(Debug, Clone)]
-pub struct GameBoard {
-    poset: Poset<Position>,
+#[derive(Debug, Error)]
+pub enum GameBoardError {
+    #[error("Failed to build GameBoard because its poset is empty")]
+    EmptyPoset,
+    #[error(
+        "Failed to build GameBoard because the PatternEvaluator is not compatible with the board's poset:\n{0}"
+    )]
+    IncompatibleEvaluator(String),
 }
 
-impl GameBoard {
-    pub fn is_empty(&self) -> bool {
-        self.poset.is_empty()
+#[derive(Debug, Clone)]
+pub struct GameBoard<P: PatternEvaluator> {
+    pub(super) poset: Poset<Position>,
+    pub(super) pattern_evaluator: P,
+}
+
+impl<P: PatternEvaluator> GameBoard<P> {
+    pub fn new(
+        evaluator_config: P::Config,
+        poset: Poset<Position>,
+    ) -> Result<Self, GameBoardError> {
+        if poset.is_empty() {
+            Err(GameBoardError::EmptyPoset)
+        } else {
+            let pattern_evaluator = P::build(evaluator_config, &poset)
+                .map_err(|err| GameBoardError::IncompatibleEvaluator(err.to_string()))?;
+
+            Ok(Self {
+                poset,
+                pattern_evaluator,
+            })
+        }
     }
 
     /// Checks if a [`Position`] belongs in the board.
@@ -61,26 +89,12 @@ impl GameBoard {
     }
 }
 
-impl TryFrom<Poset<Position>> for GameBoard {
-    type Error = CollectionParseError;
-
-    fn try_from(value: Poset<Position>) -> Result<Self, Self::Error> {
-        if value.is_empty() {
-            Err(Self::Error::EmptyCollection {
-                collection_name: String::from("GameBoard"),
-            })
-        } else {
-            Ok(Self { poset: value })
-        }
-    }
-}
-
 /// A position in the game’s poset, represented as a unique index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Position(usize);
 
 impl Position {
-    fn index(&self) -> usize {
+    pub fn index(&self) -> usize {
         self.0
     }
 }

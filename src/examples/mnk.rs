@@ -1,22 +1,22 @@
 use std::collections::HashSet;
 
 use crate::{
-    convention::StrongPositional,
+    convention::GameConvention,
     game::{
         Game,
         board::{GameBoard, Position, poset::Poset},
         rules::PlayerRole,
     },
-    pattern::explicit_sets::{ExplicitSets, WinningSet, WinningSetList},
+    pattern::explicit_sets::{ExplicitSets, WinningSet},
 };
 
-pub fn m_n_k_board(m: usize, n: usize, k: usize, gravity: bool) -> (GameBoard, ExplicitSets) {
-    let board = if gravity {
+pub fn m_n_k_board(m: usize, n: usize, k: usize, gravity: bool) -> GameBoard<ExplicitSets> {
+    let poset = if gravity {
         let covers = (0..m * n.saturating_sub(1)).map(|i| (i.into(), (i + m).into()));
-        GameBoard::try_from(Poset::from_covers(covers)).unwrap()
+        Poset::from_covers(covers)
     } else {
         let elements = (0..m * n).map(|e| e.into());
-        GameBoard::try_from(Poset::from_elements(elements)).unwrap()
+        Poset::from_elements(elements)
     };
 
     let horizontal_sets = (0..n).flat_map(|row| {
@@ -53,29 +53,27 @@ pub fn m_n_k_board(m: usize, n: usize, k: usize, gravity: bool) -> (GameBoard, E
             })
         }));
 
-    let winning_sets = WinningSetList::try_from(Vec::from_iter(
-        horizontal_sets.chain(vertical_sets).chain(diagonal_sets),
-    ))
-    .unwrap();
+    let winning_sets = Vec::from_iter(horizontal_sets.chain(vertical_sets).chain(diagonal_sets));
 
-    let pattern_eval = ExplicitSets::new(winning_sets, &board).unwrap();
+    GameBoard::new(winning_sets, poset).expect("(m, n, k)-game board should be valid")
 
-    (board, pattern_eval)
+    // let winning_sets = ExplicitSets::try_from(Vec::from_iter(
+    //     horizontal_sets.chain(vertical_sets).chain(diagonal_sets),
+    // ))
+    // .unwrap();
+
+    // let pattern_eval = ExplicitSets::new(winning_sets, &poset).unwrap();
+
+    // (poset, pattern_eval)
 }
 
 /// Creates a new `Game` with the rules of an (m, n, k)-game, with the option to add gravity.
-pub fn m_n_k_strong(
-    m: usize,
-    n: usize,
-    k: usize,
-    gravity: bool,
-) -> Game<ExplicitSets, StrongPositional> {
-    let (board, winning_sets) = m_n_k_board(m, n, k, gravity);
+pub fn m_n_k_strong(m: usize, n: usize, k: usize, gravity: bool) -> Game<ExplicitSets> {
+    let board = m_n_k_board(m, n, k, gravity);
 
-    Game::new(
+    Game::new_with_board(
         board,
-        winning_sets,
-        StrongPositional,
+        GameConvention::StrongPositional,
         PlayerRole::Maker,
         PlayerRole::Maker,
     )

@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::{
     game::{
         CollectionParseError,
-        board::{BoardEvaluation, GameBoard, Position},
+        board::{BoardEvaluation, Position},
         rules::{Player, PlayerRole},
     },
     pattern::PatternEvaluator,
@@ -17,125 +17,11 @@ pub enum ExplicitSetsError {
         "Failed to create new ExplicitSets because not all positions of {0} are contained in the board"
     )]
     SetNotSubsetOfPoset(WinningSet),
+    #[error("Failed to create new ExplicitSets because the Config is empty")]
+    EmptyConfig,
 }
 
 /// A struct that evaluates the ownership of winning sets by storing all the sets.
-#[derive(Debug, Clone)]
-pub struct ExplicitSets {
-    winning_sets: WinningSetList,
-}
-
-impl ExplicitSets {
-    /// Creates a new `ExplicitSets` collection from a [`WinningSetList`] that is compatible
-    /// with a given [`GameBoard`].
-    pub fn new(winning_sets: WinningSetList, board: &GameBoard) -> Result<Self, ExplicitSetsError> {
-        // assert all winning sets are subsets of the poset
-        if let Some(set) = winning_sets
-            .0
-            .iter()
-            .find(|s| !board.poset().contains_all_elements(s.positions()))
-        {
-            return Err(ExplicitSetsError::SetNotSubsetOfPoset(set.clone()));
-        }
-
-        Ok(Self { winning_sets })
-    }
-
-    fn get_set(&self, id: &WinningSetId) -> Option<&WinningSet> {
-        self.winning_sets.get_set(id)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ExplicitSetsState {
-    discarded_sets: HashSet<WinningSetId>,
-}
-
-impl ExplicitSetsState {
-    /// Returns an iterator over the ids of the sets that can still be claimed and contain
-    /// a given position.
-    fn achievable_set_ids_containing(
-        &self,
-        pos: &Position,
-        winning_sets: &WinningSetList,
-    ) -> impl Iterator<Item = WinningSetId> {
-        winning_sets
-            .set_ids_containing(pos)
-            .filter(|id| !self.is_set_discarded(id))
-    }
-
-    fn is_set_discarded(&self, set_id: &WinningSetId) -> bool {
-        self.discarded_sets.contains(set_id)
-    }
-}
-
-impl PatternEvaluator for ExplicitSets {
-    type State = ExplicitSetsState;
-
-    fn evaluate(
-        &self,
-        pos: Position,
-        player: Player,
-        claimed_pos: &HashMap<Position, Player>,
-        state: &Self::State,
-    ) -> BoardEvaluation {
-        // handle case where no sets can be claimed
-        if state.discarded_sets.len() == self.winning_sets.len() {
-            BoardEvaluation::NoSetsRemain
-        } else {
-            match player.role() {
-                PlayerRole::Maker | PlayerRole::Avoider => {
-                    if state
-                        .achievable_set_ids_containing(&pos, &self.winning_sets)
-                        .any(|id| {
-                            self.get_set(&id)
-                                .expect(
-                                    "id must be valid because it originated from this collection",
-                                )
-                                .owner(claimed_pos)
-                                .is_some_and(|pl| pl == player)
-                        })
-                    {
-                        BoardEvaluation::SetCompleted { owner: player }
-                    } else {
-                        BoardEvaluation::Ongoing
-                    }
-                }
-                _ => BoardEvaluation::Ongoing,
-            }
-        }
-    }
-
-    fn update_state(
-        &self,
-        pos: Position,
-        _player: Player,
-        claimed_pos: &HashMap<Position, Player>,
-        state: &mut ExplicitSetsState,
-    ) {
-        let sets_to_discard: Vec<WinningSetId> = state
-            .achievable_set_ids_containing(&pos, &self.winning_sets)
-            .filter(|id| {
-                !self
-                    .get_set(id)
-                    .expect("id must be valid because it originated from this collection")
-                    .is_achievable(claimed_pos)
-            })
-            .collect();
-
-        for id in sets_to_discard {
-            state.discarded_sets.insert(id);
-        }
-    }
-
-    fn init_state(&self) -> Self::State {
-        ExplicitSetsState {
-            discarded_sets: HashSet::new(),
-        }
-    }
-}
-
-/// A collection of winning configurations, each represented as a [`WinningSet`].
 ///
 /// All of the winning sets in the collection should be non-empty, and the collection
 /// should have at least one winning set.
@@ -143,9 +29,9 @@ impl PatternEvaluator for ExplicitSets {
 /// Each set in the list is assigned an implicit [`WinningSetId`] (its index in the
 /// collection). The order of sets is stable but otherwise semantically irrelevant.
 #[derive(Debug, Clone)]
-pub struct WinningSetList(Vec<WinningSet>);
+pub struct ExplicitSets(Vec<WinningSet>);
 
-impl WinningSetList {
+impl ExplicitSets {
     pub fn as_vec(&self) -> &Vec<WinningSet> {
         &self.0
     }
@@ -167,16 +53,107 @@ impl WinningSetList {
     }
 }
 
-impl TryFrom<Vec<WinningSet>> for WinningSetList {
-    type Error = CollectionParseError;
+#[derive(Debug, Clone)]
+pub struct ExplicitSetsState {
+    discarded_sets: HashSet<WinningSetId>,
+}
 
-    fn try_from(value: Vec<WinningSet>) -> Result<Self, Self::Error> {
-        if value.is_empty() {
-            Err(Self::Error::EmptyCollection {
-                collection_name: String::from("WinningSetList"),
-            })
+impl ExplicitSetsState {
+    /// Returns an iterator over the ids of the sets that can still be claimed and contain
+    /// a given position.
+    fn achievable_set_ids_containing(
+        &self,
+        pos: &Position,
+        winning_sets: &ExplicitSets,
+    ) -> impl Iterator<Item = WinningSetId> {
+        winning_sets
+            .set_ids_containing(pos)
+            .filter(|id| !self.is_set_discarded(id))
+    }
+
+    fn is_set_discarded(&self, set_id: &WinningSetId) -> bool {
+        self.discarded_sets.contains(set_id)
+    }
+}
+
+impl PatternEvaluator for ExplicitSets {
+    type State = ExplicitSetsState;
+    type Config = Vec<WinningSet>;
+    type Error = ExplicitSetsError;
+
+    fn evaluate(
+        &self,
+        pos: Position,
+        player: Player,
+        claimed_pos: &HashMap<Position, Player>,
+        state: &Self::State,
+    ) -> BoardEvaluation {
+        // handle case where no sets can be claimed
+        if state.discarded_sets.len() == self.len() {
+            BoardEvaluation::NoSetsRemain
         } else {
-            Ok(Self(value))
+            match player.role() {
+                PlayerRole::Maker | PlayerRole::Avoider => {
+                    if state.achievable_set_ids_containing(&pos, self).any(|id| {
+                        self.get_set(&id)
+                            .expect("id must be valid because it originated from this collection")
+                            .owner(claimed_pos)
+                            .is_some_and(|pl| pl == player)
+                    }) {
+                        BoardEvaluation::SetCompleted { owner: player }
+                    } else {
+                        BoardEvaluation::Ongoing
+                    }
+                }
+                _ => BoardEvaluation::Ongoing,
+            }
+        }
+    }
+
+    fn update_state(
+        &self,
+        pos: Position,
+        _player: Player,
+        claimed_pos: &HashMap<Position, Player>,
+        state: &mut ExplicitSetsState,
+    ) {
+        let sets_to_discard: Vec<WinningSetId> = state
+            .achievable_set_ids_containing(&pos, self)
+            .filter(|id| {
+                !self
+                    .get_set(id)
+                    .expect("id must be valid because it originated from this collection")
+                    .is_achievable(claimed_pos)
+            })
+            .collect();
+
+        for id in sets_to_discard {
+            state.discarded_sets.insert(id);
+        }
+    }
+
+    fn init_state(&self) -> Self::State {
+        ExplicitSetsState {
+            discarded_sets: HashSet::new(),
+        }
+    }
+
+    fn build(
+        config: Self::Config,
+        poset: &crate::game::board::poset::Poset<Position>,
+    ) -> Result<Self, Self::Error>
+    where
+        Self: Sized,
+    {
+        if config.is_empty() {
+            Err(ExplicitSetsError::EmptyConfig)
+        } else if let Some(set) = config
+            .iter()
+            .find(|s| !poset.contains_all_elements(s.positions()))
+        {
+            Err(ExplicitSetsError::SetNotSubsetOfPoset(set.clone()))
+        } else {
+            Ok(Self(config))
         }
     }
 }
@@ -184,7 +161,7 @@ impl TryFrom<Vec<WinningSet>> for WinningSetList {
 /// A set of positions that triggers a winning criteria when it is claimed.
 ///
 /// A winning set cannot be empty.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WinningSet(HashSet<Position>);
 
 impl WinningSet {
@@ -267,9 +244,9 @@ impl std::fmt::Display for WinningSet {
     }
 }
 
-/// A helper struct to keep track of the `WinningSetList` in a `GameRules` configuration.
+/// A helper struct to keep track of the `WinningSet`s in an `ExplicitSets` struct.
 ///
-/// These ids assume that the corresponding `WinningSetList` struct is not modified after
+/// These ids assume that the corresponding `ExplicitSets` struct is not modified after
 /// creation, and are only valid for the lifetime of that struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct WinningSetId(usize);
