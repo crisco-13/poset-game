@@ -13,7 +13,7 @@ use crate::{
 pub fn m_n_k_board(m: usize, n: usize, k: usize, gravity: bool) -> GameBoard<ExplicitSets> {
     let poset = if gravity {
         let covers = (0..m * n.saturating_sub(1)).map(|i| (i.into(), (i + m).into()));
-        Poset::from_covers(covers)
+        Poset::from_covers_unchecked(covers)
     } else {
         let elements = (0..m * n).map(|e| e.into());
         Poset::from_elements(elements)
