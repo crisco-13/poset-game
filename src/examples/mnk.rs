@@ -66,7 +66,7 @@ pub fn m_n_k_board(m: usize, n: usize, k: usize, gravity: bool) -> GameBoard<Exp
     // (poset, pattern_eval)
 }
 
-/// Creates a new `Game` with the rules of an (m, n, k)-game, with the option to add gravity.
+/// Creates a new [`Game`] with the rules of an (m, n, k)-game, with the option to add gravity.
 pub fn m_n_k_strong(m: usize, n: usize, k: usize, gravity: bool) -> Game<ExplicitSets> {
     let board = m_n_k_board(m, n, k, gravity);
 

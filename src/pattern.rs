@@ -10,7 +10,7 @@ pub mod fixed_connection;
 
 /// A trait to evaluate the ownership of a game's winning sets.
 ///
-/// A winning set is any configuration of `Position`s in a `GameBoard` that triggers a
+/// A winning set is any configuration of [`Position`]s in a [`GameBoard`] that triggers a
 /// winning criteria when it is claimed. A `PatternEvaluator` checks for claims of ownership
 /// of a winning set.
 pub trait PatternEvaluator {

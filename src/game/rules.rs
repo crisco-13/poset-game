@@ -10,18 +10,50 @@ use crate::{
     pattern::PatternEvaluator,
 };
 
-/// The rules of a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
+/// The complete ruleset for a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
 ///
-/// The struct consists of a [`Poset<Position>`], a collection of sets of positions, and
-/// two players.
+/// This struct encapsulates all the components needed to define a positional game:
+/// the game board with its position structure, the pattern evaluator for detecting
+/// winning configurations, the game convention (defining player interactions), and
+/// the two players participating in the game.
+///
+/// # Type Parameters
+///
+/// * `P` - A [`PatternEvaluator`] implementation that defines how winning patterns
+///   are detected on the game board.
 #[derive(Debug, Clone)]
 pub struct GameRules<P: PatternEvaluator> {
+    /// The game board containing the poset of positions and pattern evaluation logic.
     pub(super) board: GameBoard<P>,
+    /// The game convention defining the win condition.
     pub(super) game_convention: GameConvention,
+    /// The two players, always stored as [first_player, second_player].
     pub(super) players: [Player; 2],
 }
 
 impl<P: PatternEvaluator> GameRules<P> {
+    /// Creates a new `GameRules` instance by constructing a fresh game board.
+    ///
+    /// This constructor builds the complete game rules from its constituent parts,
+    /// including creating a new `GameBoard` from the provided evaluator configuration
+    /// and poset.
+    ///
+    /// # Arguments
+    ///
+    /// * `evaluator_config` - Configuration for the pattern evaluator.
+    /// * `poset` - The partially ordered set of positions defining the game board structure.
+    /// * `first_player_role` - The role of the first player (Maker, Breaker, Avoider, or Enforcer).
+    /// * `second_player_role` - The role of the second player.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(GameRules)` if the game rules were successfully created.
+    /// * `Err(GameError)` if the player combination is invalid or the board cannot be created.
+    ///
+    /// # Errors
+    ///
+    /// * `GameError::InvalidPlayers` - The combination of player roles is not valid.
+    /// * `GameError::InvalidBoard` - The board could not be created from the given configuration.
     pub fn new(
         evaluator_config: P::Config,
         poset: Poset<Position>,
@@ -46,7 +78,25 @@ impl<P: PatternEvaluator> GameRules<P> {
         })
     }
 
-    /// Creates a new `GameRules` struct.
+    /// Creates a new `GameRules` instance using an existing game board.
+    ///
+    /// This is useful when you want to reuse a pre-configured board or create
+    /// multiple game variations with the same board layout.
+    ///
+    /// # Arguments
+    ///
+    /// * `board` - A pre-constructed `GameBoard` to use for this ruleset.
+    /// * `first_player_role` - The role of the first player.
+    /// * `second_player_role` - The role of the second player.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(GameRules)` if the game rules were successfully created.
+    /// * `Err(GameError)` if the player combination is invalid.
+    ///
+    /// # Errors
+    ///
+    /// * `GameError::InvalidPlayers` - The combination of player roles is not valid.
     pub fn new_with_board(
         board: GameBoard<P>,
         first_player_role: PlayerRole,
@@ -67,7 +117,12 @@ impl<P: PatternEvaluator> GameRules<P> {
         })
     }
 
-    /// Creates a `GameState` from `GameRules`.
+    /// Creates a new `GameState` initialized from these game rules.
+    ///
+    /// The created state starts with the first player as the current player,
+    /// all positions unclaimed, and a fresh pattern evaluator state.
+    ///
+    /// This is a crate-internal method used to begin a new game from the rules.
     pub(super) fn create_state(&self) -> GameState<P::State> {
         GameState::new(
             self.players[0],
@@ -84,7 +139,10 @@ impl<P: PatternEvaluator> GameRules<P> {
         &self.board
     }
 
-    /// Returns the players on the current `GameRules`.
+    /// Returns a reference to the array of players.
+    ///
+    /// The array always contains exactly two players in order: first player at index 0,
+    /// second player at index 1.
     pub fn players(&self) -> &[Player; 2] {
         &self.players
     }
@@ -97,6 +155,10 @@ impl<P: PatternEvaluator> GameRules<P> {
         self.players.map(|p| p.id)
     }
 
+    /// Returns a reference to the pattern evaluator.
+    ///
+    /// The pattern evaluator is responsible for determining when winning
+    /// patterns are formed on the board.
     pub fn pattern_evaluator(&self) -> &P {
         &self.board.pattern_evaluator
     }
@@ -110,19 +172,43 @@ impl<P: PatternEvaluator> GameRules<P> {
     }
 }
 
-/// The role a player takes in the game.
+/// Represents the role a player takes in a positional game.
+///
+/// These roles define what each player aims to achieve:
+///
+/// - **Maker**: tries to claim all positions in some winning set.
+/// - **Breaker**: tries to prevent their opponent to claim all positions in any winning set.
+/// - **Avoider**: tries to avoid claiming all positions in any winning set.
+/// - **Enforcer**: tries to make their opponent claim all positions in some winning set.
+///
+/// The game convention must consist of valid role pairings (e.g. Avoider with Enforcer, but
+/// not Breaker with Avoider).
 #[derive(
     Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum PlayerRole {
     /// Aims to claim an entire winning set.
+    ///
+    /// Maker wins if they manage to claim all positions in at least one
+    /// of the winning sets defined on the board.
     #[default]
     Maker,
-    /// Aims to prevent their from claiming any winning set.
+
+    /// Aims to prevent their opponent from claiming any winning set.
+    ///
+    /// Breaker wins if they manage to claim at least one position in every
+    /// winning set, thereby preventing Maker from achieving their goal.
     Breaker,
-    /// Aims to not claim any winning set in its entirety.
+
+    /// Aims to avoid claiming any winning set in its entirety.
+    ///
+    /// Avoider loses if they end up claiming all positions in any winning set.
     Avoider,
+
     /// Aims to force their opponent to claim a winning set.
+    ///
+    /// Enforcer wins if the opponent is forced to claim all positions in at least
+    /// one winning set.
     Enforcer,
 }
 

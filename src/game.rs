@@ -1,16 +1,42 @@
 //! Implements a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
 //!
-//! The game is played on a partially ordered set (poset) of positions. Players alternate
-//! claiming positions that are “available” (all lesser positions in the poset must already
-//! be claimed). The goal depends on the player role:
-//! - **Maker** tries to claim all positions in some winning set.
-//! - **Breaker** tries to prevent that their opponent claims any winning set.
-//! - **Avoider** tries to not claim all the positions in any winning set.
-//! - **Enforcer** tries to force their opponent to claim some winning set.
+//! # Overview
 //!
-//! This module provides the [`Game`] struct, composed of the [`GameRules`] that holds the
-//! poset and winning configurations and the [`GameState`] that tracks the mutable game
-//! progress.
+//! A poset positional game is played on a partially ordered set (poset) of positions.
+//! Players alternate claiming positions that are "available", meaning all positions
+//! that are less than it in the poset must already be claimed. The goal depends on
+//! the player's role:
+//!
+//! - **Maker**: Tries to claim all positions in some winning set.
+//! - **Breaker**: Tries to prevent the opponent from claiming any winning set.
+//! - **Avoider**: Tries to avoid claiming all positions in any winning set.
+//! - **Enforcer**: Tries to force the opponent to claim some winning set.
+//!
+//! The main component in this module is [`Game`]: The core struct that bundles the
+//! immutable [`GameRules`] with mutable [`GameState`] to track game progress.
+//!
+//! # Type Parameter
+//!
+//! The `P` type parameter represents a [`PatternEvaluator`], which determines how
+//! winning patterns are detected on the board. The associated `State` type tracks
+//! per-pattern evaluation state throughout the game.
+//!
+//! # Example
+//!
+//! ```
+//! use poset_game::{examples::{mnk}, Game, GameResult, Move, Poset, PlayerRole};
+//!
+//! let mut connect_four = mnk::m_n_k_strong(7, 6, 4, true);
+//!
+//! // Play a move
+//! let result = game.apply_move(Move::new(game.current_player().unwrap(), 0));
+//! match result {
+//!     Ok(Some(GameResult::Victory(p))) => println!("{} wins!", p),
+//!     Ok(None) => println!("Game continues..."),
+//!     Err(e) => println!("Invalid move: {}", e),
+//! }
+//! ```
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -31,20 +57,38 @@ pub mod board;
 pub mod rules;
 pub mod state;
 
+/// Error returned when parsing a collection fails due to it being empty.
 #[derive(Debug, Error)]
 pub enum CollectionParseError {
+    /// The collection (e.g., winning sets, players) cannot be empty.
     #[error("Failed to create a new {collection_name} because it cannot be empty")]
-    EmptyCollection { collection_name: String },
+    EmptyCollection {
+        /// The human-readable name of the collection that was empty.
+        collection_name: String,
+    },
 }
 
-/// A data structure for a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
+/// The main game struct for a Poset Positional Game.
+///
+/// `Game` encapsulates both the immutable rules (via [`Arc<GameRules>`]) and the
+/// mutable state ([`GameState`]), allowing the game to be cloned cheaply for
+/// snapshotting or analysis while sharing the underlying rules.
+///
+/// # Generic Parameter
+///
+/// * `P` - A [`PatternEvaluator`] implementation that determines how winning
+///   configurations are detected. Must implement `Clone`, and its associated
+///   `State` type must also implement `Clone`.
 #[derive(Debug, Clone)]
 pub struct Game<P>
 where
     P: PatternEvaluator + Clone,
     P::State: Clone,
 {
+    /// The game rules, shared via `Arc` to allow efficient cloning/snapshotting.
     rules: Arc<GameRules<P>>,
+    /// The mutable game state tracking claimed positions, available positions,
+    /// current player, and result.
     state: GameState<P::State>,
 }
 
@@ -53,6 +97,16 @@ where
     P: PatternEvaluator + Clone,
     P::State: Clone,
 {
+    /// Creates a new `Game` from a [`Poset`], evaluator configuration, and player roles.
+    ///
+    /// This constructor builds the [`GameBoard`] internally from the poset and
+    /// evaluator config.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GameError::InvalidBoard`] if the poset cannot be used to create a
+    /// valid game board. Returns [`GameError::InvalidPlayers`] if the player role
+    /// combination is not supported by any game convention.
     pub fn new(
         evaluator_config: P::Config,
         poset: Poset<Position>,
@@ -71,7 +125,13 @@ where
         Ok(Self { rules, state })
     }
 
-    /// Creates a new `Game` from a [`Poset`], a collection of winning sets, and two players.
+    /// Creates a new `Game` from a pre-built [`GameBoard`] and two player roles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GameError::InvalidBoard`] if the board is invalid. Returns
+    /// [`GameError::InvalidPlayers`] if the player role combination is not
+    /// supported.
     pub fn new_with_board(
         board: GameBoard<P>,
         first_player_role: PlayerRole,
@@ -88,7 +148,10 @@ where
         Ok(Self { rules, state })
     }
 
-    /// Creates a new `Game` with given `GameRules`
+    /// Creates a new `Game` from existing [`GameRules`].
+    ///
+    /// This is useful when you want to reuse rules across multiple games or
+    /// construct rules through a custom process.
     pub fn new_with_rules(rules: GameRules<P>) -> Self {
         let rules = Arc::new(rules);
         let state = rules.create_state();
@@ -104,7 +167,10 @@ where
         self.clone()
     }
 
-    /// Resets the game with the same `GameRules` and a clean `GameState`.
+    /// Resets the game to its initial state while preserving the same rules.
+    ///
+    /// All claimed positions, available positions, and the game result are cleared.
+    /// The current player is reset to the first player defined in the rules.
     pub fn reset(&mut self) {
         self.state = self.rules.create_state();
     }
@@ -123,7 +189,8 @@ where
     pub fn board(&self) -> &GameBoard<P> {
         self.rules.board()
     }
-    /// Returns the players on the current game.
+
+    /// Returns both players in the game as a fixed-size array of two.
     pub fn players(&self) -> &[Player; 2] {
         self.rules.players()
     }
@@ -134,16 +201,25 @@ where
     }
 
     /// Returns the result of the game if it has ended.
+    ///
+    /// # Returns
+    ///
+    /// * `Some(GameResult)` if the game has concluded with a victory or draw.
+    /// * `None` if the game is still in progress.
     pub fn result(&self) -> Option<GameResult> {
         self.state.result()
     }
 
-    /// Returns the player that is next to play if the game has not ended.
+    /// Returns the player who should move next, if the game is still in progress.
+    ///
+    /// # Returns
+    ///
+    /// * `Some(Player)` — the player whose turn it is.
+    /// * `None` — the game has already finished.
     pub fn current_player(&self) -> Option<Player> {
         self.state.current_player()
     }
 
-    /// Checks if a position has been claimed by a player.
     /// Returns the ID of the current player, if the game is in progress.
     ///
     /// This is a convenience method. Equivalent to
@@ -185,13 +261,21 @@ where
         self.state.is_position_claimed(pos)
     }
 
-    /// Checks if a position can be claimed in the next move.
+    /// Checks whether a position can be claimed this turn.
+    ///
+    /// A position is available if it has not been claimed and all positions
+    /// that precede it in the poset have already been claimed.
     pub fn is_position_available(&self, pos: &Position) -> bool {
         self.state.is_position_available(pos)
     }
 
-    /// Returns the [`Player`] that has claimed a position, if there is any.
-    pub fn position_owner(&self, pos: &Position) -> Option<&Player> {
+    /// Returns the owner of a given position, if it has been claimed.
+    ///
+    /// # Returns
+    ///
+    /// * `Some(Player)` — the player who claimed this position.
+    /// * `None` — the position is still available.
+    pub fn position_owner(&self, pos: &Position) -> Option<Player> {
         self.state.position_owner(pos)
     }
 
@@ -216,15 +300,30 @@ where
         self.state.claimed_positions_map()
     }
 
-    /// Returns the positions that can be claimed in the next move.
+    /// Returns the set of positions that can be claimed this turn.
+    ///
+    /// These are positions that are unclaimed and have all their predecessors
+    /// in the poset already claimed.
     pub fn available_positions(&self) -> &HashSet<Position> {
         self.state.available_positions()
     }
 
     /// Attempts to apply a move to the game.
     ///
-    /// Returns `Ok(Some(result))` if the move ends the game, `Ok(None)` if the game continues.
-    /// If the move is invalid, returns an `Err(GameError)`.
+    /// The move is first validated, then applied. After applying, the game
+    /// checks whether the move resulted in a terminal state (win or draw).
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(Some(GameResult))` — the move ended the game.
+    /// * `Ok(None)` — the move was valid and the game continues.
+    /// * `Err(GameError)` — the move was invalid (position not found, not
+    ///   available, wrong player, or game already finished).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GameError::InvalidMove`] with details about why the move
+    /// was rejected.
     pub fn apply_move(&mut self, m: Move) -> Result<Option<GameResult>, GameError> {
         self.validate_move(m)?;
 
@@ -235,11 +334,15 @@ where
 
     /// Applies a sequence of moves in order.
     ///
-    /// Stops at the first invalid move and returns the error. If all moves are valid,
-    /// returns the game result after the last move (or `Ok(None)` if the game continues).
+    /// Moves are applied one at a time. Processing stops at the first invalid
+    /// move and returns the error. If all moves are valid, returns the game
+    /// result after the last move (or `Ok(None)` if the game continues).
     ///
-    /// On error, the game state reflects all moves applied up to (but not including)
-    /// the invalid move.
+    /// # Side Effects
+    ///
+    /// On error, the game state reflects all moves applied up to (but not
+    /// including) the invalid move. Use [`Game::snapshot`] before calling
+    /// this method if you need to roll back on failure.
     pub fn apply_move_sequence(
         &mut self,
         ms: &MoveSequence,
@@ -250,6 +353,7 @@ where
         Ok(self.state.result())
     }
 
+    /// Validates that a move can be legally played.
     fn validate_move(&self, m: Move) -> Result<(), GameError> {
         if !self.board().contains_position(&m.position) {
             return Err(GameError::PositionNotFound(m.position));
@@ -258,8 +362,11 @@ where
         self.state.is_move_valid(&m)
     }
 
+    /// Applies a validated move by updating claimed positions, available positions,
+    /// and the pattern evaluator state.
     fn process_move(&mut self, m: Move) {
-        // it is important to first assign the position before updating the rest of the state
+        // Assign the position before updating the rest of the state,
+        // subsequent updates depend on this position being marked as claimed.
         self.state.assign_position(m.position, m.player);
 
         self.update_available_positions_after_move(&m)
@@ -268,6 +375,10 @@ where
         self.update_evaluator_state_after_move(&m);
     }
 
+    /// Evaluates whether the move ended the game and updates state accordingly.
+    ///
+    /// If the game is over, sets the result and clears the current player.
+    /// Otherwise, advances the turn to the next player.
     fn process_result_after_move(&mut self, m: &Move) -> Option<GameResult> {
         let eval = self.evaluator().evaluate(
             m.position,
@@ -287,6 +398,11 @@ where
         result
     }
 
+    /// Updates the set of available positions after a move has been made.
+    ///
+    /// A position becomes available when all its predecessors in the poset
+    /// have been claimed. The newly claimed position is removed from the
+    /// available set.
     fn update_available_positions_after_move(&mut self, m: &Move) -> Result<(), GameError> {
         let cover_set = self.rules.board.positions_covering(&m.position)?;
         for pos in cover_set {
@@ -303,6 +419,7 @@ where
         Ok(())
     }
 
+    /// Updates the pattern evaluator's internal state to reflect the new move.
     fn update_evaluator_state_after_move(&mut self, m: &Move) {
         self.rules.pattern_evaluator().update_state(
             m.position,
@@ -312,10 +429,16 @@ where
         );
     }
 
+    /// Sets the game result.
     fn set_result(&mut self, result: Option<GameResult>) {
         self.state.result = result;
     }
 
+    /// Advances the turn to the next player.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called when the game has already finished (no current player).
     fn advance_turn(&mut self) {
         let current = self
             .current_player()
@@ -331,26 +454,35 @@ where
 /// Errors that can occur when interacting with a [`Game`].
 #[derive(Debug, Error)]
 pub enum GameError {
+    /// The attempted move was invalid.
     #[error("Failed to make move: {0}")]
     InvalidMove(InvalidMove),
+    /// The specified position does not exist on the game board.
     #[error("Failed to find position {0} on the game's board")]
     PositionNotFound(Position),
+    /// The player role combination is incompatible with any supported game convention.
     #[error(
         "Failed to create new Game because players are not compatible with any supported game convention"
     )]
     InvalidPlayers,
+    /// The game board configuration is invalid.
     #[error("Failed to create new Game because the board is invalid:\n{0}")]
     InvalidBoard(#[from] GameBoardError),
+    /// The game rules contain an invalid configuration.
     #[error("Failed to create new Game because the rules are invalid:\n{0}")]
     InvalidRules(String),
 }
 
-/// Kinds of invalid moves
+/// Reasons why a move is considered invalid.
 #[derive(Debug, Clone)]
 pub enum InvalidMove {
+    /// The game has already finished — no more moves are allowed.
     GameHasFinished,
+    /// The position is either already claimed or has unclaimed predecessors in the poset.
     PositionNotAvailable,
+    /// The specified player is not one of the two players in this game.
     PlayerNotInGame(Player),
+    /// It is not this player's turn.
     OutOfTurn(Player),
 }
 
@@ -370,9 +502,10 @@ impl std::fmt::Display for InvalidMove {
 /// The outcome of a finished game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameResult {
-    /// The specified player won.
+    /// A player has achieved their win condition.
     Victory(Player),
-    /// No player can win; the game ended in a draw.
+    /// The game ended without a winner (all positions claimed with no player
+    /// completing a winning set).
     Draw,
 }
 
@@ -385,7 +518,12 @@ impl std::fmt::Display for GameResult {
     }
 }
 
-/// A data structure for moves consisting in a `Player` and a `Position`.
+/// Represents a single move in the game: a player claiming a position.
+///
+/// A move is valid when:
+/// - The game is still in progress
+/// - It is the player's turn
+/// - The position is on the board and currently available
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Move {
     player: Player,
@@ -393,7 +531,7 @@ pub struct Move {
 }
 
 impl Move {
-    /// Creates a `Move` given a [`Player`] and a [`Position`].
+    /// Creates a new `Move` from a player and a position.
     pub fn new(player: Player, pos: Position) -> Self {
         Self {
             player,
@@ -401,10 +539,12 @@ impl Move {
         }
     }
 
+    /// Returns the player making this move.
     pub fn player(&self) -> Player {
         self.player
     }
 
+    /// Returns the position being claimed.
     pub fn position(&self) -> Position {
         self.position
     }
@@ -422,33 +562,59 @@ impl std::fmt::Display for Move {
     }
 }
 
-/// An ordered list of moves, used to record game history or to replay a sequence.
+/// An ordered sequence of moves, typically used to record game history
+/// or to replay a sequence of moves.
+///
+/// # Examples
+///
+/// ```ignore
+/// let mut seq = MoveSequence::new();
+/// seq.push_move(Move::new(player1, 3));
+/// seq.push_move(Move::new(player2, 7));
+///
+/// // Or from alternating positions:
+/// let seq = MoveSequence::from_alternating_positions(
+///     player1, player2, [0, 1, 2, 3]
+/// );
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct MoveSequence(Vec<Move>);
 
 impl MoveSequence {
+    /// Creates a new, empty move sequence.
     pub fn new() -> Self {
         Self(Vec::new())
     }
 
+    /// Returns the number of moves in the sequence.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Returns `true` if the sequence contains no moves.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Appends a move to the end of the sequence.
     pub fn push_move(&mut self, m: Move) {
         self.0.push(m);
     }
 
-    /// Creates a new `MoveSequence` from an iterator of [`Position`]s alternating between
+    /// Creates a `MoveSequence` from an iterator of positions, alternating between
     /// two players.
     ///
-    /// The sequence is built with the first [`Move`] consisting on the first position in
-    /// the iterator and `first_player`, then the second [`Move`] asigns the second position
-    /// in the iterator to `second_player`, and so on until the iterator is consumed.
+    /// The first position is assigned to `first_player`, the second to
+    /// `second_player`, the third to `first_player` again, and so on.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let seq = MoveSequence::from_alternating_positions(
+    ///     alice, bob, [pos_a, pos_b, pos_c]
+    /// );
+    /// // Results in: alice claims pos_a, bob claims pos_b, alice claims pos_c
+    /// ```
     pub fn from_alternating_positions(
         first_player: Player,
         second_player: Player,
@@ -461,6 +627,7 @@ impl MoveSequence {
             .collect()
     }
 
+    /// Returns an iterator over the moves in this sequence.
     pub fn moves(&self) -> impl Iterator<Item = &Move> {
         self.0.iter()
     }
