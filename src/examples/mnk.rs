@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use crate::{
-    convention::GameConvention,
     game::{
         Game,
         board::{GameBoard, Position, poset::Poset},
@@ -71,13 +70,8 @@ pub fn m_n_k_board(m: usize, n: usize, k: usize, gravity: bool) -> GameBoard<Exp
 pub fn m_n_k_strong(m: usize, n: usize, k: usize, gravity: bool) -> Game<ExplicitSets> {
     let board = m_n_k_board(m, n, k, gravity);
 
-    Game::new_with_board(
-        board,
-        GameConvention::StrongPositional,
-        PlayerRole::Maker,
-        PlayerRole::Maker,
-    )
-    .expect("(m, n, k)-game must be valid")
+    Game::new_with_board(board, PlayerRole::Maker, PlayerRole::Maker)
+        .expect("(m, n, k)-game must be valid")
 }
 
 #[cfg(test)]

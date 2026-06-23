@@ -8,6 +8,7 @@ use thiserror::Error;
 
 pub mod poset;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoardEvaluation {
     SetCompleted { owner: Player },
     NoSetsRemain,

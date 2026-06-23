@@ -83,6 +83,31 @@ impl GameConvention {
             ),
         }
     }
+
+    pub fn from_players(
+        first_player_role: &PlayerRole,
+        second_player_role: &PlayerRole,
+    ) -> Option<Self> {
+        match first_player_role {
+            PlayerRole::Maker => match second_player_role {
+                PlayerRole::Maker => Some(Self::StrongPositional),
+                PlayerRole::Breaker => Some(Self::MakerBreaker),
+                _ => None,
+            },
+            PlayerRole::Breaker => match second_player_role {
+                PlayerRole::Maker => Some(Self::MakerBreaker),
+                _ => None,
+            },
+            PlayerRole::Avoider => match second_player_role {
+                PlayerRole::Enforcer => Some(Self::AvoiderEnforcer),
+                _ => None,
+            },
+            PlayerRole::Enforcer => match second_player_role {
+                PlayerRole::Avoider => Some(Self::AvoiderEnforcer),
+                _ => None,
+            },
+        }
+    }
 }
 
 impl Default for GameConvention {

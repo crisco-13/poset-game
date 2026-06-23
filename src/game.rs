@@ -19,10 +19,9 @@ use std::{
 use thiserror::Error;
 
 use crate::{
-    convention::GameConvention,
     game::{
-        board::{GameBoard, Position, poset::Poset},
-        rules::{GameRules, Player, PlayerRole},
+        board::{GameBoard, GameBoardError, Position, poset::Poset},
+        rules::{GameRules, Player, PlayerId, PlayerRole},
         state::GameState,
     },
     pattern::PatternEvaluator,
@@ -57,16 +56,14 @@ where
     pub fn new(
         evaluator_config: P::Config,
         poset: Poset<Position>,
-        game_convention: GameConvention,
-        first_player: PlayerRole,
-        second_player: PlayerRole,
+        first_player_role: PlayerRole,
+        second_player_role: PlayerRole,
     ) -> Result<Self, GameError> {
         let rules = Arc::new(GameRules::new(
             evaluator_config,
             poset,
-            game_convention,
-            first_player,
-            second_player,
+            first_player_role,
+            second_player_role,
         )?);
 
         let state = rules.create_state();
@@ -77,15 +74,13 @@ where
     /// Creates a new `Game` from a [`Poset`], a collection of winning sets, and two players.
     pub fn new_with_board(
         board: GameBoard<P>,
-        game_convention: GameConvention,
-        first_player: PlayerRole,
-        second_player: PlayerRole,
+        first_player_role: PlayerRole,
+        second_player_role: PlayerRole,
     ) -> Result<Self, GameError> {
         let rules = Arc::new(GameRules::new_with_board(
             board,
-            game_convention,
-            first_player,
-            second_player,
+            first_player_role,
+            second_player_role,
         )?);
 
         let state = rules.create_state();
@@ -119,6 +114,11 @@ where
         self.rules.players()
     }
 
+    /// Returns the IDs of both players.
+    pub fn player_ids(&self) -> [PlayerId; 2] {
+        self.rules.player_ids()
+    }
+
     /// Returns the result of the game if it has ended.
     pub fn result(&self) -> Option<GameResult> {
         self.state.result()
@@ -130,6 +130,32 @@ where
     }
 
     /// Checks if a position has been claimed by a player.
+    /// Returns the ID of the current player, if the game is in progress.
+    ///
+    /// This is a convenience method. Equivalent to
+    /// `self.current_player().map(|p| p.id())`.
+    pub fn current_player_id(&self) -> Option<PlayerId> {
+        self.state.current_player_id()
+    }
+
+    /// Returns the role of the current player, if the game is in progress.
+    ///
+    /// This is a convenience method. Equivalent to
+    /// `self.current_player().map(|p| p.role())`.
+    pub fn current_player_role(&self) -> Option<PlayerRole> {
+        self.state.current_player_role()
+    }
+
+    /// Returns the opponent of the given player.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the given `player` is not one of the two players in the game.
+    /// This should never happen when using players obtained from [`Game::players()`].
+    pub fn opponent(&self, player: &Player) -> &Player {
+        self.players().iter().find(|p| &player != p).unwrap()
+    }
+
     pub fn is_position_claimed(&self, pos: &Position) -> bool {
         self.state.is_position_claimed(pos)
     }
@@ -269,10 +295,14 @@ pub enum GameError {
     InvalidMove(InvalidMove),
     #[error("Failed to find position {0} on the game's board")]
     PositionNotFound(Position),
-    #[error("Failed to create new Game because players are not compatible with the convention")]
+    #[error(
+        "Failed to create new Game because players are not compatible with any supported game convention"
+    )]
     InvalidPlayers,
     #[error("Failed to create new Game because the board is invalid:\n{0}")]
-    InvalidBoard(String),
+    InvalidBoard(#[from] GameBoardError),
+    #[error("Failed to create new Game because the rules are invalid:\n{0}")]
+    InvalidRules(String),
 }
 
 /// Kinds of invalid moves

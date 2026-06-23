@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::game::{GameError, GameResult, InvalidMove, Move, board::Position, rules::Player};
+use crate::game::{
+    GameError, GameResult, InvalidMove, Move,
+    board::Position,
+    rules::{Player, PlayerId, PlayerRole},
+};
 
 /// A data structure to store the state of a [Poset Positional Game](https://arxiv.org/pdf/2404.07700).
 ///
@@ -52,8 +56,25 @@ impl<S> GameState<S> {
         self.current_player
     }
 
-    pub fn position_owner(&self, pos: &Position) -> Option<&Player> {
-        self.claimed_pos.get(pos)
+    /// Returns the ID of the current player if the game is in progress.
+    ///
+    /// This is a convenience method that extracts just the player ID.
+    pub fn current_player_id(&self) -> Option<PlayerId> {
+        self.current_player.map(|p| p.id())
+    }
+
+    /// Returns the role of the current player if the game is in progress.
+    ///
+    /// This is a convenience method that extracts just the player role.
+    pub fn current_player_role(&self) -> Option<PlayerRole> {
+        self.current_player.map(|p| p.role())
+    }
+
+    /// Returns the owner of a given position, if it has been claimed.
+    ///
+    /// Returns `Some(Player)` if the position has been claimed, `None` if available.
+    pub fn position_owner(&self, pos: &Position) -> Option<Player> {
+        self.claimed_pos.get(pos).copied()
     }
 
     pub fn is_position_claimed(&self, pos: &Position) -> bool {

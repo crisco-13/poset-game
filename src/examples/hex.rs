@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use crate::{
-    convention::GameConvention,
     game::{
         Game,
         board::{GameBoard, Position, poset::Poset},
@@ -27,8 +26,8 @@ pub fn hex(size: usize) -> Game<FixedConnection> {
     let elements = (0..n_cells).map(Position::from);
     let poset = Poset::from_elements(elements);
 
-    let player_a = Player::A(PlayerRole::Maker);
-    let player_b = Player::B(PlayerRole::Maker);
+    let player_a = Player::new_first(PlayerRole::Maker);
+    let player_b = Player::new_second(PlayerRole::Maker);
 
     let left_virtual = Position::from(n_cells);
     let right_virtual = Position::from(n_cells + 1);
@@ -37,11 +36,11 @@ pub fn hex(size: usize) -> Game<FixedConnection> {
 
     let mut terminal_nodes = HashMap::new();
     terminal_nodes.insert(
-        player_a,
+        player_a.id(),
         [left_virtual, right_virtual].into_iter().collect(),
     );
     terminal_nodes.insert(
-        player_b,
+        player_b.id(),
         [top_virtual, bottom_virtual].into_iter().collect(),
     );
 
@@ -104,13 +103,7 @@ pub fn hex(size: usize) -> Game<FixedConnection> {
 
     let board = GameBoard::new(fixed_conn_config, poset).expect("Hex board should be valid");
 
-    Game::new_with_board(
-        board,
-        GameConvention::StrongPositional,
-        PlayerRole::Maker,
-        PlayerRole::Maker,
-    )
-    .expect("Hex game valid")
+    Game::new_with_board(board, PlayerRole::Maker, PlayerRole::Maker).expect("Hex game valid")
 }
 
 #[cfg(test)]
