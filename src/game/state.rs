@@ -35,7 +35,11 @@ impl<S> GameState<S> {
         }
     }
 
-    pub fn pattern_eval(&self) -> &S {
+    /// Returns a reference to the pattern evaluation state.
+    ///
+    /// This can be used to access the public interface offered by the current pattern
+    /// evaluator.
+    pub fn evaluator_state(&self) -> &S {
         &self.pattern_eval
     }
 
@@ -94,13 +98,15 @@ impl<S> GameState<S> {
             return Err(GameError::InvalidMove(InvalidMove::GameHasFinished));
         }
 
-        if self
-            .current_player
-            .expect("there should be some player if game has not finished yet")
-            != m.player
-        {
+        let Some(current_player) = self.current_player else {
+            return Err(GameError::InvalidMove(InvalidMove::PlayerNotInGame(
+                m.player,
+            )));
+        };
+
+        if current_player != m.player {
             return Err(GameError::InvalidMove(InvalidMove::OutOfTurn(
-                self.current_player.unwrap(),
+                current_player,
             )));
         }
 

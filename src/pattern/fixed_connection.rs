@@ -45,6 +45,15 @@ impl FixedConnection {
         &self.terminal_nodes
     }
 
+    pub fn neighbor_edges(&self) -> Vec<(Position, Position)> {
+        self.graph
+            .edge_indices()
+            .map(|e| {
+                let (a, b) = self.graph.edge_endpoints(e).unwrap();
+                (self.graph[a], self.graph[b])
+            })
+            .collect()
+    }
     /// Returns the number of positions including those in the `GameBoard` and the virtual
     /// positions associated to the terminal nodes.
     fn total_node_count(&self) -> usize {
@@ -130,6 +139,10 @@ impl FixedConnectionConfig {
 
     pub fn terminal_nodes(&self) -> &HashMap<PlayerId, HashSet<Position>> {
         &self.terminal_nodes
+    }
+
+    pub fn edges(&self) -> &[(Position, Position)] {
+        &self.edges
     }
 }
 

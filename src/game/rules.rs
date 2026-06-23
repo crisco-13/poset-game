@@ -76,8 +76,11 @@ impl<P: PatternEvaluator> GameRules<P> {
         )
     }
 
-    /// Returns the poset of the `GameRules`.
-    pub fn poset(&self) -> &GameBoard<P> {
+    /// Returns a reference to the game board.
+    ///
+    /// The board contains both the position structure (poset) and the pattern
+    /// evaluator used to detect winning configurations.
+    pub fn board(&self) -> &GameBoard<P> {
         &self.board
     }
 
@@ -86,8 +89,6 @@ impl<P: PatternEvaluator> GameRules<P> {
         &self.players
     }
 
-    pub fn board(&self) -> &GameBoard<P> {
-        &self.board
     /// Returns the IDs of both players in order.
     ///
     /// Returns an array where index 0 contains the first player's ID and
@@ -99,15 +100,23 @@ impl<P: PatternEvaluator> GameRules<P> {
     pub fn pattern_evaluator(&self) -> &P {
         &self.board.pattern_evaluator
     }
+
+    /// Returns a reference to the game board's poset structure.
+    ///
+    /// This provides low-level access to the poset structure for advanced use cases
+    /// such as custom traversal algorithms or debugging.
+    pub fn poset(&self) -> &Poset<Position> {
+        &self.board.poset()
+    }
 }
 
 /// The role a player takes in the game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[derive(
     Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum PlayerRole {
     /// Aims to claim an entire winning set.
+    #[default]
     Maker,
     /// Aims to prevent their from claiming any winning set.
     Breaker,

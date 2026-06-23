@@ -96,7 +96,11 @@ where
         Self { rules, state }
     }
 
-    pub fn snapshot(self) -> Self {
+    /// Returns a snapshot of the current game state.
+    ///
+    /// Because [`GameRules`] is wrapped in [`Arc`], this is a cheap clone that
+    /// shares the underlying rules. The state is fully cloned.
+    pub fn snapshot(&self) -> Self {
         self.clone()
     }
 
@@ -105,7 +109,17 @@ where
         self.state = self.rules.create_state();
     }
 
-    /// Returns the `GameBoard` of the `Game`.
+    /// Returns a reference to the current game state.
+    pub fn state(&self) -> &GameState<P::State> {
+        &self.state
+    }
+
+    /// Returns a reference to the game rules.
+    pub fn rules(&self) -> &GameRules<P> {
+        &self.rules
+    }
+
+    /// Returns a reference to the game board.
     pub fn board(&self) -> &GameBoard<P> {
         self.rules.board()
     }
@@ -156,6 +170,17 @@ where
         self.players().iter().find(|p| &player != p).unwrap()
     }
 
+    /// Returns a reference to the pattern evaluator.
+    pub fn evaluator(&self) -> &P {
+        self.board().evaluator()
+    }
+
+    /// Returns a reference to the pattern evaluator state.
+    pub fn evaluator_state(&self) -> &P::State {
+        self.state.evaluator_state()
+    }
+
+    /// Checks whether a position has been claimed by any player.
     pub fn is_position_claimed(&self, pos: &Position) -> bool {
         self.state.is_position_claimed(pos)
     }
@@ -170,9 +195,25 @@ where
         self.state.position_owner(pos)
     }
 
-    /// Returns a map of the positions that have already been claimed by a player.
+    /// Returns an iterator over all positions on the board.
+    pub fn positions(&self) -> impl Iterator<Item = &Position> {
+        self.rules.board.poset.elements()
+    }
+
+    /// Returns an iterator over all positions that are **not yet claimed**.
+    ///
+    /// Note: This includes positions that are not currently available due to
+    /// unclaimed predecessors in the poset.
+    pub fn empty_positions(&self) -> impl Iterator<Item = &Position> {
+        self.positions()
+            .filter(|p| self.claimed_positions().contains_key(p))
+    }
+
+    /// Returns a reference to the map of claimed positions and their owners.
+    ///
+    /// Each key is a board position, and the value is the player who claimed it.
     pub fn claimed_positions(&self) -> &HashMap<Position, Player> {
-        self.state.claimed_positions()
+        self.state.claimed_positions_map()
     }
 
     /// Returns the positions that can be claimed in the next move.
@@ -228,14 +269,13 @@ where
     }
 
     fn process_result_after_move(&mut self, m: &Move) -> Option<GameResult> {
-        let eval = self.rules.pattern_evaluator().evaluate(
+        let eval = self.evaluator().evaluate(
             m.position,
             m.player,
             &self.state.claimed_pos,
-            self.state.pattern_eval(),
+            self.evaluator_state(),
         );
         let result = self.rules.game_convention.game_result(self.players(), eval);
-        // let result = self.check_result_after_move(m);
 
         if result.is_none() {
             self.advance_turn();
@@ -310,6 +350,7 @@ pub enum GameError {
 pub enum InvalidMove {
     GameHasFinished,
     PositionNotAvailable,
+    PlayerNotInGame(Player),
     OutOfTurn(Player),
 }
 
@@ -319,6 +360,7 @@ impl std::fmt::Display for InvalidMove {
             InvalidMove::GameHasFinished => String::from("the game has already finished"),
             InvalidMove::PositionNotAvailable => String::from("the position is not available"),
             InvalidMove::OutOfTurn(player) => format!("it is {player}'s turn"),
+            InvalidMove::PlayerNotInGame(player) => format!("player {player} is not in the game"),
         };
 
         write!(f, "Invalid move: {reason}.")
@@ -365,6 +407,18 @@ impl Move {
 
     pub fn position(&self) -> Position {
         self.position
+    }
+}
+
+impl From<(Player, Position)> for Move {
+    fn from(value: (Player, Position)) -> Self {
+        Self::new(value.0, value.1)
+    }
+}
+
+impl std::fmt::Display for Move {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.player, self.position)
     }
 }
 
@@ -415,5 +469,18 @@ impl MoveSequence {
 impl FromIterator<Move> for MoveSequence {
     fn from_iter<T: IntoIterator<Item = Move>>(iter: T) -> Self {
         Self(iter.into_iter().collect())
+    }
+}
+
+impl std::fmt::Display for MoveSequence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for chunk in self.0.chunks(2) {
+            match chunk {
+                [a, b] => writeln!(f, "{a}, {b}")?,
+                [last] => writeln!(f, "{last}\n")?,
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
     }
 }

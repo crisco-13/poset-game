@@ -49,9 +49,24 @@ impl<P: PatternEvaluator> GameBoard<P> {
         }
     }
 
+    /// Returns a reference to the pattern evaluator.
+    ///
+    /// This allows callers to query the evaluator's state or perform
+    /// additional pattern checks outside the board's public interface.
+    pub fn evaluator(&self) -> &P {
+        &self.pattern_evaluator
+    }
+
     /// Checks if a [`Position`] belongs in the board.
     pub fn contains_position(&self, pos: &Position) -> bool {
         self.poset.contains_element(pos)
+    }
+
+    /// Returns an iterator over all positions on the board.
+    ///
+    /// The iteration order is not guaranteed and may vary between implementations.
+    pub fn positions(&self) -> impl Iterator<Item = &Position> {
+        self.poset.elements()
     }
 
     /// Returns the positions that are available to play on an empty board.
