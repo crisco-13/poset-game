@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
@@ -343,7 +344,7 @@ impl PatternEvaluator for ExplicitSets {
 /// A set of positions that triggers a winning criteria when it is claimed.
 ///
 /// A winning set cannot be empty.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WinningSet(HashSet<Position>);
 
 impl WinningSet {

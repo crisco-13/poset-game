@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::game::{
     GameResult,
     board::BoardEvaluation,
@@ -7,7 +9,7 @@ use crate::game::{
 #[derive(Clone)]
 pub struct StrongPositional;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GameConvention {
     StrongPositional,
     MakerBreaker,

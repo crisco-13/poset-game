@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::{
     convention::GameConvention,
     game::{
@@ -93,6 +95,9 @@ impl<P: PatternEvaluator> GameRules<P> {
 
 /// The role a player takes in the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum PlayerRole {
     /// Aims to claim an entire winning set.
     Maker,
@@ -118,6 +123,7 @@ impl std::fmt::Display for PlayerRole {
 impl Default for PlayerRole {
     fn default() -> Self {
         PlayerRole::Maker
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     }
 }
 
@@ -129,6 +135,7 @@ impl Default for PlayerRole {
 pub enum Player {
     A(PlayerRole),
     B(PlayerRole),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 }
 
 impl Player {

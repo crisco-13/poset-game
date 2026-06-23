@@ -3,6 +3,7 @@ use crate::{
     pattern::PatternEvaluator,
 };
 use poset::Poset;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod poset;
@@ -91,6 +92,7 @@ impl<P: PatternEvaluator> GameBoard<P> {
 
 /// A position in the game’s poset, represented as a unique index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Position(usize);
 
 impl Position {

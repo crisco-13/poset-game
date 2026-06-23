@@ -99,7 +99,7 @@ impl FixedConnectionState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FixedConnectionConfig {
     terminal_nodes: HashMap<Player, HashSet<Position>>,
     edges: Vec<(Position, Position)>,
